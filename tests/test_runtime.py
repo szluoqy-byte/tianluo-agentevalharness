@@ -1,0 +1,219 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "skills/tianluo-eval-run/scripts"))
+from runtime.adapters import registry
+from runtime.core.evaluator import validate
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def result(job, task="total-001", index=1):
+    return read(job / "trials" / task / f"trial-{index:03d}/result.json")
+
+
+class Runtime(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.run = self.root / "skills/tianluo-eval-run"
+        self.cli = self.run / "scripts/run.py"
+        self.tasks = self.root / "dataset"
+        self.env = dict(os.environ)
+        for name in ("TL_OPENCODE_URL", "FIX_ID", "FIX_CASE"):
+            self.env.pop(name, None)
+        shutil.copytree(ROOT / "examples/single", self.tasks)
+        shutil.copytree(ROOT / "skills/tianluo-eval-run", self.run)
+        shutil.copytree(
+            ROOT / "skills/tianluo-eval-analysis", self.run.parent / "tianluo-eval-analysis"
+        )
+        fixture = self.cli.parent / "runtime/adapters/fixture"
+        fixture.mkdir()
+        shutil.copy2(ROOT / "tests/fixture_adapter.py", fixture / "adapter.py")
+        self.asset = self.tasks / "tasks/total-001"
+
+    def call(self, *args, expect=0):
+        proc = subprocess.run(
+            [sys.executable, str(self.cli), *map(str, args)],
+            env=self.env,
+            cwd=self.root,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=50,
+        )
+        self.assertEqual(proc.returncode, expect, proc.stderr + proc.stdout)
+        return json.loads(proc.stdout if proc.stdout else proc.stderr)
+
+    def start(self, *args, tasks=None, case="", background=False, expect=0):
+        self.env["FIX_CASE"] = case
+        params = [] if background else ["--foreground"]
+        data = self.call("start", "--tasks", tasks or self.tasks, *args, *params, expect=expect)
+        return Path(data["job_dir"])
+
+    def events(self):
+        return [json.loads(l) for l in (self.root / "events").read_text().splitlines()]
+
+    def wait(self, job, predicate):
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            status = read(job / "status.json")
+            if predicate(status):
+                return status
+            time.sleep(0.05)
+        self.fail(str(status))
+
+    def test_concurrency_and_completion_barrier(self):
+        large = os.environ.get("TL_LARGE_TESTS") == "1"
+        count, targets, judges = (100, 10, 5) if large else (3, 2, 1)
+        for i in range(2, count + 1):
+            shutil.copytree(self.asset, self.tasks / "tasks" / f"total-{i:03d}")
+        job = self.start("--target-concurrency", targets, "--judge-concurrency", judges)
+        status = read(job / "status.json")
+        self.assertEqual(status["terminal"], count)
+        self.assertEqual(status["report_state"], "generated")
+        self.assertEqual(read(job / "reports/summary.json")["passed"], count)
+        active, roles, peak = {"target": 0, "judge": 0}, {}, {"target": 0, "judge": 0}
+        for event in self.events():
+            sid = event["sid"]
+            if event["kind"] == "open":
+                self.assertNotIn(sid, roles)
+                role = roles[sid] = event["role"]
+                active[role] += 1
+                peak[role] = max(peak[role], active[role])
+            elif event["kind"] == "stop":
+                active[roles[sid]] -= 1
+        self.assertEqual(len(roles), count * 2)
+        self.assertEqual(active, {"target": 0, "judge": 0})
+        self.assertTrue(1 < peak["target"] <= targets)
+        self.assertTrue(1 <= peak["judge"] <= judges)
+
+    def test_dialogue_limit_duplicate_and_leakage(self):
+        dataset = ROOT / "examples/ticket"
+        for case, replies in (("dup", 1), ("limit", 5)):
+            job = self.start(tasks=dataset, case=case)
+            trial = job / "trials/ticket-001/trial-001"
+            conversation = read(trial / "target/conversation.json")
+            self.assertEqual(conversation["reply_count"], replies)
+            self.assertEqual(len(conversation["messages"]), 2 + 2 * replies)
+            self.assertEqual(conversation["messages"][-1]["role"], "target")
+            self.assertFalse((trial / "work/user.md").exists())
+            self.assertEqual(result(job, "ticket-001")["outcome"], "COMPLETED")
+        events = self.events()
+        self.assertEqual(sum(e["kind"] == "open" for e in events), 6)
+        first = next(e for e in events if e["kind"] == "submit")
+        self.assertEqual(first["prompt"], (dataset / "tasks/ticket-001/instruction.md").read_text())
+
+    def test_partial_rejudge_and_immutability(self):
+        parent = self.start("--repeat", "3")
+        (parent / "trials/total-001/trial-001/target/response.json").unlink()
+        before = (parent / "reports/summary.json").read_bytes()
+        (self.asset / "instruction.md").write_text("新题不能覆盖原指令")
+        count = len(self.events())
+        job = Path(
+            self.call("rejudge", "--job", parent, "--tasks", self.tasks, "--foreground")["job_dir"]
+        )
+        opened = [e["role"] for e in self.events()[count:] if e["kind"] == "open"]
+        self.assertEqual(opened, ["judge"] * 2)
+        self.assertEqual(read(job / "reports/summary.json")["rejudge"]["coverage"], 2 / 3)
+        self.assertIsNone(result(job)["reward"])
+        self.assertEqual((parent / "reports/summary.json").read_bytes(), before)
+        path = job / "trials/total-001/trial-003/judge/input/instruction.md"
+        self.assertNotIn("新题", path.read_text())
+
+    def test_environment_and_bad_evaluations(self):
+        scripts = self.asset / "environment"
+        scripts.mkdir()
+        (scripts / "prepare.sh").write_text("echo preparing; exit 1")
+        (scripts / "cleanup.sh").write_text('echo "$TL_TRIAL_ID"; exit 1')
+        job = self.start()
+        self.assertEqual(result(job)["outcome"], "PREPARE_ERROR")
+        self.assertEqual(result(job)["cleanup_status"], "failed")
+        self.assertFalse((self.root / "events").exists())
+        (scripts / "prepare.sh").write_text("echo prepared > data.txt")
+        job = self.start()
+        self.assertEqual(result(job)["cleanup_status"], "failed")
+        self.assertEqual(result(job)["reward"], 0.75)
+        for case in ("unloaded", "bad", "missing"):
+            row = result(self.start(case=case))
+            self.assertEqual(row["outcome"], "EVALUATION_ERROR")
+            self.assertIsNone(row["reward"])
+
+    def test_safety_boundaries_and_timeout(self):
+        for case in ("permission", "bad_user"):
+            job = self.start(tasks=ROOT / "examples/ticket", case=case)
+            self.assertEqual(result(job, "ticket-001")["outcome"], "EXECUTION_ERROR")
+        job = self.start("--target-timeout", ".1", case="wait")
+        self.assertEqual(result(job)["outcome"], "TIMEOUT")
+        self.assertFalse(any(e.get("role") == "judge" for e in self.events()))
+
+    def test_detached_cancel_no_replay(self):
+        job = self.start("--repeat", "4", "--target-concurrency", "1", background=True, case="wait")
+        self.wait(job, lambda s: (self.root / "events").exists())
+        self.assertNotEqual(self.call("status", "--job", job)["worker_pid"], os.getpid())
+        self.call("resume", "--job", job, expect=2)
+        self.call("cancel", "--job", job)
+        self.wait(job, lambda s: s["state"] == "CANCELLED" and s["report_state"] != "pending")
+        self.assertEqual([result(job, index=i)["outcome"] for i in range(1, 5)], ["CANCELLED"] * 4)
+        self.assertEqual(sum(e["kind"] == "submit" for e in self.events()), 1)
+
+    def test_unconfirmed_stop_then_resume(self):
+        job = self.start(case="blocked", expect=1)
+        self.assertEqual(result(job)["cleanup_status"], "blocked")
+        self.env["FIX_ID"] = "changed"
+        self.call("resume", "--job", job, "--foreground", expect=2)
+        self.env.pop("FIX_ID")
+        self.env["FIX_CASE"] = ""
+        self.call("resume", "--job", job, "--foreground")
+        self.assertEqual(result(job)["outcome"], "COMPLETED")
+        count = len(self.events())
+        self.call("resume", "--job", job)
+        self.assertEqual(len(self.events()), count)
+        self.assertEqual(sum(e["kind"] == "open" for e in self.events()), 2)
+
+    def test_standalone_without_analysis(self):
+        shutil.rmtree(self.run.parent / "tianluo-eval-analysis")
+        job = self.start()
+        self.assertEqual(read(job / "status.json")["report_state"], "unavailable")
+        self.assertEqual(result(job)["verdict"], "pass")
+        self.assertFalse((job / "reports").exists())
+
+
+class Contracts(unittest.IsolatedAsyncioTestCase):
+    async def test_detect_none_or_ambiguous(self):
+        class Driver:
+            type = "demo"
+
+            @classmethod
+            def detect(cls, workspace):
+                return True
+
+        for matches in ({}, {"one": Driver, "two": Driver}):
+            with (
+                patch.object(registry, "discover", return_value=matches),
+                self.assertRaises(ValueError),
+            ):
+                await registry.bind(Path.cwd())
+
+    async def test_strict_scores(self):
+        with tempfile.TemporaryDirectory() as path:
+            output = Path(path)
+            (output / "reward-details.json").write_text('{"verdict":"fail","reason":"x"}')
+            for raw in ["null", "false", "5", "NaN", "1e999", "-1", '"0.8"', '1,"reward":0.2']:
+                (output / "reward.json").write_text('{"reward":' + raw + "}")
+                with self.assertRaises(ValueError):
+                    validate(output, "full")
+            (output / "reward.json").write_text('{"reward":0.99}')
+            self.assertEqual(validate(output, "full")["verdict"], "fail")

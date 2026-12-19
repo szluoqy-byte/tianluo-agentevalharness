@@ -1,0 +1,15 @@
+{
+  "snapshot": false,
+  "agent": { "build": { "steps": 12 } },
+  "permission": {
+    "*": "deny",
+    "read": "allow",
+    "edit": "allow",
+    "glob": "allow",
+    "list": "allow",
+    "skill": "allow",
+    "question": "allow",
+    "external_directory": "deny",
+    "bash": "deny"
+  }
+}

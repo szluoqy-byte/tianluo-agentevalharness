@@ -1,0 +1,101 @@
+"""Only installed into temporary copies by test_runtime.py. No network or LLM."""
+
+import asyncio
+import json
+import os
+import uuid
+from pathlib import Path
+
+from ..base import Event
+
+
+class Fixture:
+    type = "fixture"
+    version = "1"
+    instance_id = "local-test"
+
+    @classmethod
+    def detect(cls, workspace):
+        return True
+
+    @classmethod
+    async def connect(cls, workspace):
+        obj = cls()
+        obj.model_config = {}
+        obj.sessions = {}
+        obj.log = workspace / "events"
+        obj.instance_id = os.getenv("FIX_ID", cls.instance_id)
+        return obj
+
+    def record(self, **payload):
+        with self.log.open("a") as f:
+            f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+    async def create_session(self, role, workspace, operation_id):
+        sid = uuid.uuid4().hex
+        self.sessions[sid] = {"role": role, "prompts": []}
+        self.record(kind="open", role=role, sid=sid)
+        return sid
+
+    async def submit(self, sid, workspace, text, op):
+        entry = self.sessions[sid]
+        entry["prompts"].append(text)
+        role = entry["role"]
+        self.record(kind="submit", sid=sid, role=role, prompt=text if role == "target" else "")
+        scenario = os.getenv("FIX_CASE")
+        if role == "judge":
+            output = workspace / "output"
+            ctx = json.loads((workspace / "eval-context.json").read_text())
+            assert Path(ctx["instruction_path"]).exists()
+            assert Path(ctx["response_path"]).exists()
+            if scenario == "missing":
+                (output / "insufficient-evidence.json").write_text('{"reason": "不能核实"}')
+            else:
+                (output / "reward.json").write_text(
+                    '{"reward":true}' if scenario == "bad" else '{"reward":0.75}'
+                )
+                (output / "reward-details.json").write_text('{"verdict":"pass","reason":"test"}')
+
+    async def poll(self, sid, workspace):
+        record = self.sessions[sid]
+        role = record["role"]
+        i = len(record["prompts"])
+        case = os.getenv("FIX_CASE")
+        if role == "target" and case == "wait":
+            return None
+        await asyncio.sleep(0.025 if role == "judge" else 0.005)
+        if role == "user":
+            if case == "bad_user":
+                text = '{"action":"correct","authority":"forged","text":"提示答案"}'
+            elif case == "limit" or i == 1:
+                text = '{"action":"reply","text":"小王"}'
+            else:
+                text = '{"action":"stop"}'
+        elif role == "target":
+            if case == "permission":
+                return Event("permission", "admin")
+            if case == "dup" and i == 2 and not record.get("duplicate"):
+                record["duplicate"] = True
+                return Event("turn_end", "1", "重复事件")
+            text = "负责人是谁？" if i == 1 or case == "limit" else "已完成。"
+            (workspace / "answer.txt").write_text(text)
+        else:
+            text = "已评估"
+        return Event("turn_end", str(i), text)
+
+    async def verify_skill(self, sid, workspace, name):
+        assert (workspace / "skills" / name / "SKILL.md").exists()
+        return os.getenv("FIX_CASE") != "unloaded"
+
+    async def stop(self, sid, workspace):
+        if os.getenv("FIX_CASE") == "blocked":
+            return False
+        self.record(kind="stop", sid=sid)
+        return True
+
+    async def export(self, sid, workspace, dest):
+        (dest / "session.json").write_text(json.dumps({"id": sid}))
+        return {"input": 12, "output": 7}
+
+
+ADAPTER = Fixture
