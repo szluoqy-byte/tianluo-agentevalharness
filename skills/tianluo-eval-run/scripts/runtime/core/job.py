@@ -62,6 +62,7 @@ async def initialize(args):
         "protocol_version": "1.0",
         "job_id": job.name,
         "runtime_type": adapter.type,
+        "runtime_version": adapter.runtime_version,
         "instance_id": adapter.instance_id,
         "adapter_version": adapter.version,
         "model_config": adapter.model_config,

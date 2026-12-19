@@ -98,7 +98,20 @@ def load_metrics(trial):
     for name in DURATIONS:
         value = data.get(name)
         require(value is None or (number(value) and value >= 0), path, name)
-    return {name: data.get(name) for name in (*DURATIONS, "token_usage")}
+    metrics = {name: data.get(name) for name in (*DURATIONS, "token_usage")}
+    if "actual_models" in data:
+        models = data["actual_models"]
+        require(isinstance(models, dict), path, "actual_models")
+        for role, names in models.items():
+            require(
+                role in ("target", "user", "judge")
+                and isinstance(names, list)
+                and all(isinstance(name, str) and name.strip() for name in names),
+                path,
+                "actual_models",
+            )
+        metrics["actual_models"] = models
+    return metrics
 
 
 def load_trial(trial, job_id, mode):
@@ -206,6 +219,8 @@ def load_job(root):
         tasks=list,
         created_at=str,
     )
+    if "runtime_version" in manifest:
+        check(manifest, "manifest.json", runtime_version=str)
     version = manifest["protocol_version"]
     require(re.fullmatch(r"1(?:\.\d+)*", version), "manifest.json", f"不支持的协议版本 {version}")
     config = read(root / "config.json")
@@ -296,6 +311,7 @@ def load_job(root):
         for k in (
             "job_id",
             "runtime_type",
+            "runtime_version",
             "adapter_version",
             "protocol_version",
             "created_at",

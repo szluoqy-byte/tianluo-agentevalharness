@@ -2,6 +2,8 @@
 
 ## 新建评测
 
+一个 Job 使用同一运行态。使用 [OpenCode](opencode.md) 时绑定本机服务，使用 [Claude Code](claude-code.md) 时由本机 CLI 启动会话。两者共用以下命令。
+
 在调用工作区执行。`RUN` 为本 Skill 内 `scripts/run.py` 绝对路径，`DATASET` 为数据集根目录或其 `tasks/` 子目录。
 
 ```sh
@@ -9,7 +11,7 @@ python3.11 "$RUN" start --workspace "$PWD" --tasks "$DATASET" \
   --target-concurrency 10 --judge-concurrency 5 --repeat 1
 ```
 
-上述值均为默认值。可在命令行用 `--target-timeout`、`--judge-timeout` 指定秒数，覆盖各 Task 的阶段时限。添加 `--foreground` 可等到评测和报告处理结束。省略时后台进程独立运行，仍需原平台服务保持在线。标识不一致、无运行态、歧义、无效资产均报错。
+上述值均为默认值。可在命令行用 `--target-timeout`、`--judge-timeout` 指定秒数，覆盖各 Task 的阶段时限。添加 `--foreground` 可等到评测和报告处理结束。省略时后台进程独立运行，OpenCode 服务须保持在线，Claude Code 需保留原 CLI、配置和会话目录。标识不一致、无运行态、歧义、无效资产均报错。
 
 每条 Task 需要 `task.toml`、`instruction.md` 和 `tests/eval-skill/SKILL.md`，也可以用 `[tianluo].eval_skill` 指向同一数据集内的其他 Skill。引用相对 Task 目录。启动固定快照，后续修改原文件不影响该次运行。所有本地文件及运行态记录按可信内容处理。使用独立测试账号和可清理的环境，不要在资产中包含凭据。
 
@@ -35,13 +37,13 @@ python3.11 "$RUN" cancel --job "$JOB"
 
 ### 恢复执行
 
-先确认原服务和工作目录可用，查看下表核对中断位置。恢复可能继续调用模型并产生费用。
+先确认原运行态和工作目录可用，查看下表核对中断位置。恢复可能继续调用模型并产生费用。
 
 ```sh
 python3.11 "$RUN" resume --job "$JOB"
 ```
 
-`resume` 绑定原服务并检查锁、快照与每条结果。完成项跳过，已归档项接续评估。若对话或评估中断，按原工作目录、会话 ID 及消息标识核实最后一条提交，沿用原执行截止时间。已经确认的回复不会重发。未确认停止、创建结果不明、环境脚本中断时可能仍保持 `RECOVERY_REQUIRED`，按 `blocked` 列表检查会话、日志和外部状态。未核实前不要清理或反复重跑。
+`resume` 绑定原运行态并检查锁、快照与每条结果。完成项跳过，已归档项接续评估。若对话或评估中断，按原工作目录、会话 ID 及消息标识核实最后一条提交，沿用原执行截止时间。已经确认的回复不会重发。未确认停止、创建结果不明、环境脚本中断时可能仍保持 `RECOVERY_REQUIRED`，按 `blocked` 列表检查会话、日志和外部状态。未核实前不要清理或反复重跑。
 
 ### 历史重评
 
@@ -68,6 +70,10 @@ OpenCode 仅对只读请求遇到超时、断连、响应不完整或 HTTP 408/5
 ## 结果与诊断
 
 输出位于 `<workspace>/jobs/<job_id>/`，含 `config.json`、`manifest.json`、`status.json`、`snapshot/`、`trials/` 和可选的 `reports/`。Trial 在 `trials/<task_id>/trial-001/` 等目录下。`target/` 保存公开回复、对话、交付物、原生记录与索引。`user/` 的原生记录和私有 `checkpoint.json` 可能包含用户原则，不要当作公开报告分发。
+
+核对模型时先看 Job 的 `manifest.json`。其中 `runtime_type`、`runtime_version`、`adapter_version` 和 `model_config.model` 分别记录启动时的运行态、运行态版本、适配器版本和配置模型。每个 Trial 的 `metrics.json` 用 `actual_models` 按 `target`、`user`、`judge` 列出原生会话报告的模型。同一角色可能有多个模型。重评只记录新运行的 Judge。没有记录时保留未知，旧 Job 不会自动回填。
+
+Run 从准备和清理脚本的环境中移除所有已安装适配器声明的凭证变量，归档交付物时跳过 `.git` 和各适配器声明的私有目录。其他环境变量和本机文件仍可能被脚本访问。详见[适配器声明](adapters.md)。
 
 Judge 通过指定 Skill 在独立工作区读取 `eval-context.json`，把 `reward.json` 和 `reward-details.json` 写入 `output_dir`，由 Run 归档到 `verifier/`。业务判定以 Skill 给出的 `pass/fail` 为准。`reward` 为 0–1 有限数值。无输出、非法 JSON、判定或原因缺失均为评估异常。重评遇到无法核实的必要证据，可仅写 `insufficient-evidence.json`，含非空 `reason`。
 

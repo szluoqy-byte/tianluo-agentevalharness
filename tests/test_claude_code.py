@@ -1,0 +1,297 @@
+"""Offline protocol checks and one opt-in CLI test using a local Messages server."""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "skills/tianluo-eval-run/scripts"
+sys.path.insert(0, str(SCRIPTS))
+from runtime.adapters import registry
+from runtime.adapters.claude_code.adapter import ClaudeCodeAdapter
+from runtime.adapters.claude_code.protocol import loaded, result_event, session_export
+from runtime.core.store import copy_files
+
+
+class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.work = self.root / "trial work"
+        self.work.mkdir()
+        self.path = self.root / "events.jsonl"
+        self.enterContext(patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root)}))
+
+    def records(self, *rows):
+        self.path.write_text("".join(json.dumps({"session_id": "one", **r}) + "\n" for r in rows))
+
+    async def test_detection_and_conflicting_bindings(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(ClaudeCodeAdapter.detect(self.root))
+            os.environ["CLAUDECODE"] = "1"
+            self.assertTrue(ClaudeCodeAdapter.detect(self.root))
+            os.environ["TL_OPENCODE_URL"] = "http://127.0.0.1:4096"
+            with self.assertRaisesRegex(ValueError, "歧义"):
+                await registry.bind(self.root)
+            os.environ.pop("TL_OPENCODE_URL")
+            os.environ["TL_CLAUDE_CODE_BIN"] = str(self.root / "missing")
+            with self.assertRaisesRegex(ValueError, "未找到"):
+                await registry.bind(self.root)
+
+    def test_configuration_precedence_and_binding(self):
+        def adapter():
+            return ClaudeCodeAdapter("claude", "2.1.0")
+
+        config = self.root / "settings.json"
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root)}, clear=True):
+            original = adapter()
+            self.assertIsNone(original.model_config["model"])
+            config.write_text('{"model":"configured","env":{"ANTHROPIC_API_KEY":"private"}}')
+            configured = adapter()
+            self.assertEqual(configured.runtime_version, "2.1.0")
+            self.assertEqual(configured.instance_id, original.instance_id)
+            self.assertEqual(
+                configured.model_config, {"claude_code_version": "2.1.0", "model": "configured"}
+            )
+            meta = {"id": "one", "role": "target", "turns": []}
+            self.assertNotIn("--model", configured._command(meta))
+            config.write_text('{"model":"alias","env":{"ANTHROPIC_MODEL":"from-settings-env"}}')
+            self.assertEqual(adapter().model_config["model"], "from-settings-env")
+            os.environ["ANTHROPIC_MODEL"] = "from-process"
+            self.assertEqual(adapter().model_config["model"], "from-process")
+            os.environ["TL_CLAUDE_CODE_MODEL"] = "explicit"
+            explicit = adapter()
+            self.assertEqual(explicit.model_config["model"], "explicit")
+            args = explicit._command(meta)
+            self.assertEqual(args[args.index("--model") + 1], "explicit")
+
+    def test_default_config_path_and_unusable_settings(self):
+        home = self.root / ".claude"
+        home.mkdir()
+        config = home / "settings.json"
+        with patch.dict(os.environ, {"HOME": str(self.root)}, clear=True):
+            for text in ("malformed", '{"env":"invalid","model":123}', '{"model":"  "}'):
+                config.write_text(text)
+                self.assertIsNone(ClaudeCodeAdapter("claude", "2").model_config["model"])
+            config.write_text('{"model":"from-home"}')
+            self.assertEqual(ClaudeCodeAdapter("claude", "2").model_config["model"], "from-home")
+
+    def test_session_export_tracks_models_per_turn_and_ignores_unrelated_events(self):
+        self.records(
+            {"type": "system", "subtype": "init", "model": "alias"},
+            {"type": "assistant", "message": {"model": "<synthetic>"}},
+            {"type": "assistant", "message": {"model": "fake"}, "isSynthetic": True},
+            {"type": "assistant", "message": {"model": "nested"}, "parent_tool_use_id": "t"},
+            {"type": "assistant", "message": {"model": "first"}},
+            {
+                "type": "result",
+                "modelUsage": {"first": {}, "other": {}},
+                "usage": {"input_tokens": 2},
+            },
+        )
+        turn = self.path.rename(self.root / "first.jsonl")
+        self.records(
+            {"type": "system", "subtype": "init", "model": "fallback"},
+            {"type": "result", "subtype": "success", "usage": {"input_tokens": 3}},
+            {
+                "type": "result",
+                "session_id": "two",
+                "modelUsage": {"foreign": {}},
+                "usage": {"input_tokens": 9},
+            },
+        )
+        data = session_export([turn, self.path], "one")
+        self.assertEqual(data.models, ("first", "other", "fallback"))
+        self.assertEqual(data.usage, {"input_tokens": 5})
+        self.assertEqual(session_export([self.path], "unknown").models, ())
+        self.records({"type": "system", "subtype": "init", "model": "not-started"})
+        self.assertEqual(session_export([self.path], "one").models, ())
+
+    def test_only_accept_terminal_result_for_own_session(self):
+        success = {"type": "result", "subtype": "success", "result": "ok", "is_error": False}
+
+        def event(*rows, role="target", code=0):
+            self.records(*rows)
+            return result_event(self.path, "one", "receipt", self.work, role, code)
+
+        self.assertEqual(event(success).text, "ok")
+        self.assertEqual(event(success, code=1).kind, "error")
+        self.assertEqual(event(success, success).kind, "error")
+        self.assertEqual(event(dict(success, session_id="two")).kind, "error")
+        self.assertEqual(event(dict(success, is_error=True)).kind, "error")
+        denied = [{"tool_name": "Bash", "tool_input": {"command": "private"}}]
+        error = event(dict(success, permission_denials=denied))
+        self.assertEqual((error.kind, error.text), ("permission", "bash"))
+        call = {"type": "tool_use", "name": "Write"}
+        tool = {"type": "assistant", "message": {"content": [call]}}
+        self.assertEqual(event(tool).kind, "error")
+        self.assertEqual(event(tool, success, role="user").kind, "error")
+        self.assertEqual(event(tool, success).kind, "turn_end")
+
+    def test_judge_requires_native_receipt_and_exact_synthetic_directory(self):
+        call = {"type": "tool_use", "name": "Skill", "id": "t", "input": {"skill": "grade"}}
+        request = {"type": "assistant", "message": {"content": [call]}}
+        receipt = {
+            "type": "user",
+            "tool_use_result": {"success": True, "commandName": "grade"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]},
+        }
+        text = {"type": "text", "text": f"Base directory for this skill: {self.work}\n\n# rubric"}
+        payload = {"type": "user", "isSynthetic": True, "message": {"content": [text]}}
+        self.records(request, receipt, payload)
+        self.assertTrue(loaded(self.path, "one", "grade", self.work))
+        self.assertFalse(loaded(self.path, "one", "grade", self.root / "global"))
+        for invalid in (
+            [request, payload],
+            [receipt, payload],
+            [request, receipt, dict(payload, isSynthetic=False)],
+            [request, receipt, dict(payload, session_id="two")],
+            [request, dict(receipt, tool_use_result={"success": False}), payload],
+        ):
+            self.records(*invalid)
+            self.assertFalse(loaded(self.path, "one", "grade", self.work))
+
+    def test_private_runtime_directories_are_not_deliverables(self):
+        for name in (".opencode", ".claude", ".git"):
+            (self.work / name).mkdir()
+        (self.work / "ok.txt").write_text("ok")
+        outputs = self.root / "artifacts"
+        copy_files(self.work, outputs, artifacts=True)
+        self.assertEqual(list(outputs.iterdir()), [outputs / "ok.txt"])
+
+    async def test_stop_after_worker_reconnect_no_replay(self):
+        # A sleeping executable stands in for one in-flight turn. It never calls a model.
+        exe = self.root / "local cli"
+        exe.write_text(
+            "#!" + sys.executable + "\n"
+            "from pathlib import Path\nimport time\n"
+            "with Path('requests').open('a') as f: f.write('one')\n"
+            "time.sleep(12)\n"
+        )
+        exe.chmod(0o700)
+        first = ClaudeCodeAdapter(str(exe), "test")
+        sid = await first.create_session("target", self.work, "create")
+        self.assertEqual(await first.find_session("target", self.work, "create"), sid)
+        self.assertIsNone(await first.find_session("user", self.work, "create"))
+        await first.submit(sid, self.work, "private", "initial")
+        try:
+            async with asyncio.timeout(4):
+                while not (self.work / "requests").is_file():
+                    await asyncio.sleep(0.05)
+            later = ClaudeCodeAdapter(str(exe), "test")
+            self.assertTrue(await later.restore_submission(sid, self.work, "initial"))
+            self.assertFalse(await later.restore_submission(sid, self.work, "lost"))
+            self.assertIsNone(await later.poll(sid, self.work))
+            with self.assertRaises(ValueError):
+                await later.poll("other", self.work)
+            with self.assertRaises(RuntimeError):
+                await later.submit(sid, self.work, "another", "duplicate")
+            self.assertTrue(await later.stop(sid, self.work))
+            self.assertEqual((self.work / "requests").read_text(), "one")
+            self.assertEqual((await later.poll(sid, self.work)).kind, "error")
+        finally:
+            self.assertTrue(await first.stop(sid, self.work))
+
+
+@unittest.skipUnless(os.getenv("TL_CLAUDE_INTEGRATION") == "1", "requires Claude Code CLI")
+class ClaudeIntegration(unittest.TestCase):
+    def test_offline_ticket(self):
+        from claude_fixture import local_anthropic
+
+        with local_anthropic() as (root, server):
+            work = root / "project with spaces"
+            work.mkdir()
+            env = dict(os.environ)
+            env.setdefault("TL_CLAUDE_CODE_BIN", "claude")
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "examples/install_claude.py"),
+                    "--project",
+                    str(work),
+                ],
+                cwd=work,
+                env=env,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            installed = work / ".claude/skills/tianluo-eval-run/scripts/run.py"
+            args = [
+                sys.executable,
+                "-B",
+                str(installed),
+                "start",
+                "--foreground",
+                "--workspace",
+                str(work),
+                "--tasks",
+                str(ROOT / "examples/ticket"),
+                "--target-concurrency",
+                "1",
+                "--judge-concurrency",
+                "1",
+            ]
+            proc = subprocess.run(
+                args, cwd=work, env=env, text=True, capture_output=True, timeout=60, check=False
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+            status = json.loads(proc.stdout)
+            job = Path(status["job_dir"])
+            trial = job / "trials/ticket-001/trial-001"
+
+            def read(path):
+                return json.loads((trial / path).read_text())
+
+            result = read("result.json")
+            self.assertEqual(result.get("verdict"), "pass", result)
+            self.assertEqual((result["reply_count"], result["stop_reason"]), (1, "user_stop"))
+            self.assertEqual(
+                read("target/artifacts/ticket.json"),
+                {
+                    "title": "登录页白屏",
+                    "assignee": "小王",
+                    "priority": "P2",
+                },
+            )
+            self.assertEqual(read("target/evidence.json")["runtime_type"], "claude_code")
+            manifest = json.loads((job / "manifest.json").read_text())
+            self.assertEqual(
+                manifest["runtime_version"], manifest["model_config"]["claude_code_version"]
+            )
+            self.assertEqual(manifest["model_config"]["model"], "claude-sonnet-4-5-20250929")
+            actual_models = read("metrics.json")["actual_models"]
+            ids = set()
+            for role, turns in (("target", 2), ("user", 2), ("judge", 1)):
+                self.assertEqual(actual_models[role], ["claude-sonnet-4-5-20250929"])
+                archive = read(role + "/session/session.json")
+                sid = archive["session"]["id"]
+                ids.add(sid)
+                self.assertEqual(len(archive["turns"]), turns)
+                for turn in archive["turns"]:
+                    lines = (trial / role / "session" / turn["events"]).read_text().splitlines()
+                    (terminal,) = [r for r in map(json.loads, lines) if r["type"] == "result"]
+                    self.assertEqual(terminal["session_id"], sid)
+                    (init,) = [r for r in map(json.loads, lines) if r.get("subtype") == "init"]
+                    if role == "target":
+                        self.assertNotIn("evaluate-local-ticket", init["skills"])
+                        self.assertNotIn("AskUserQuestion", init["tools"])
+                        self.assertNotIn("Agent", init["tools"])
+                    elif role == "user":
+                        self.assertFalse(init["tools"])
+            self.assertEqual(len(ids), 3)
+            self.assertEqual(status["report_state"], "generated")
+            self.assertEqual(json.loads((job / "reports/summary.json").read_text())["passed"], 1)
+            self.assertTrue(
+                (trial / "judge/.claude/skills/evaluate-local-ticket/SKILL.md").is_file()
+            )
+            self.assertTrue(server.requests)
+            self.assertEqual(sum(not r.get("tools") for r in server.requests), 2)

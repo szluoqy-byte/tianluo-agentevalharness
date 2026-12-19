@@ -6,6 +6,7 @@ import signal
 import sys
 from time import monotonic
 
+from ..adapters.registry import installed_specs
 from .store import write
 
 
@@ -27,7 +28,9 @@ async def script(trial, phase):
         "TL_OUTPUT_DIR": str(folder),
     }
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env.pop("OPENCODE_SERVER_PASSWORD", None)
+    for spec in installed_specs():
+        for credential in spec.secret_env:
+            env.pop(credential, None)
     command = {".sh": "bash", ".py": sys.executable}[source.suffix]
     start = monotonic()
     trial.state["environment"] = phase

@@ -175,7 +175,10 @@ class AnalysisTest(unittest.TestCase):
 
     def test_rejudge_keeps_denominator_and_unknown(self):
         job = self.make_job("重评", ["pass"] * 8 + ["INSUFFICIENT_EVIDENCE"] * 2, "rejudge")
-        data, _ = self.invoke(job)
+        update(folder(job) / "metrics.json", actual_models={"judge": ["judge-model"]})
+        data, files = self.invoke(job)
+        self.assertEqual(data["actual_models"], {"judge": ["judge-model"]})
+        self.assertNotIn("Target 实际模型", files["markdown"].read_text())
         self.assertEqual(data["valid_pass_rate"], 1)
         self.assertEqual(data["overall_pass_rate"], 0.8)
         self.assertEqual(data["failed"], 0)
@@ -270,6 +273,40 @@ class AnalysisTest(unittest.TestCase):
                 if candidate and key != "summary":
                     self.assertNotIn("<script>", source)
                     self.assertIn("&lt;script&gt;", source)
+
+    def test_runtime_and_actual_models_by_role(self):
+        job = self.make_job("runtime", ["pass", "TIMEOUT"])
+        update(job / "manifest.json", runtime_version="2.3", model_config={"model": "alias"})
+        first = {"target": ["a", "b"], "user": [], "judge": ["<img>![x](url)"]}
+        update(folder(job) / "metrics.json", actual_models=first)
+        update(folder(job, repeat=2) / "metrics.json", actual_models={"target": ["b", "c"]})
+        legacy = self.make_job("legacy", ["pass"])
+        update(legacy / "manifest.json", model_config={"model": "configured-only"})
+        data, files = self.invoke(job, legacy)
+        baseline = data["baseline"]
+        self.assertEqual(baseline["model"], "alias")
+        self.assertEqual(baseline["runtime_version"], "2.3")
+        self.assertEqual(baseline["adapter_version"], "0.1")
+        self.assertEqual(baseline["trials"][0]["metrics"]["actual_models"], first)
+        self.assertEqual(
+            baseline["actual_models"], {"target": ["a", "b", "c"], "judge": first["judge"]}
+        )
+        self.assertIsNone(data["candidate"]["runtime_version"])
+        self.assertEqual(data["candidate"]["actual_models"], {})
+        for key in ("html", "markdown"):
+            rendered = files[key].read_text()
+            for value in ("运行态 test 2.3", "适配器版本 0.1", "配置模型", "Target 实际模型", "a、b、c"):
+                self.assertIn(value, rendered)
+            self.assertNotIn("<img>", rendered)
+            if key == "markdown":
+                self.assertNotIn("![x]", rendered)
+
+    def test_invalid_model_metadata(self):
+        job = self.make_job("invalid", ["pass"])
+        for value in ([], {"target": "alias"}, {"judge": [{}]}, {"credentials": ["secret"]}):
+            update(folder(job) / "metrics.json", actual_models=value)
+            self.invoke(job, error="actual_models")
+        self.assertFalse((job / "reports").exists())
 
     def test_invalid_archives_do_not_publish(self):
         job = self.make_job("broken", ["pass", "fail"])

@@ -12,7 +12,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/tianluo-eval-run/scripts"))
 from runtime.adapters import registry
+from runtime.adapters.base import AdapterSpec, Event
+from runtime.adapters.opencode.adapter import OpenCodeAdapter
 from runtime.core.evaluator import validate
+from runtime.core.trial import Trial
 
 
 def read(path):
@@ -32,7 +35,8 @@ class Runtime(unittest.TestCase):
         self.cli = self.run / "scripts/run.py"
         self.tasks = self.root / "dataset"
         self.env = dict(os.environ)
-        for name in ("TL_OPENCODE_URL", "FIX_ID", "FIX_CASE"):
+        for name in ("TL_OPENCODE_URL", "TL_CLAUDE_CODE_BIN", "CLAUDECODE",
+                     "CLAUDE_CODE_SESSION_ID", "FIX_ID", "FIX_CASE"):
             self.env.pop(name, None)
         shutil.copytree(ROOT / "examples/single", self.tasks)
         shutil.copytree(ROOT / "skills/tianluo-eval-run", self.run)
@@ -127,11 +131,58 @@ class Runtime(unittest.TestCase):
         )
         opened = [e["role"] for e in self.events()[count:] if e["kind"] == "open"]
         self.assertEqual(opened, ["judge"] * 2)
-        self.assertEqual(read(job / "reports/summary.json")["rejudge"]["coverage"], 2 / 3)
+        summary = read(job / "reports/summary.json")
+        self.assertEqual(summary["rejudge"]["coverage"], 2 / 3)
+        self.assertEqual(summary["actual_models"], {"judge": ["fixture/observed"]})
         self.assertIsNone(result(job)["reward"])
         self.assertEqual((parent / "reports/summary.json").read_bytes(), before)
         path = job / "trials/total-001/trial-003/judge/input/instruction.md"
         self.assertNotIn("新题", path.read_text())
+
+    def test_added_adapter_and_cross_runtime_privacy(self):
+        # This Run copy includes a third adapter. Neither built-in driver is active.
+        secret_names = (
+            "FIX_SECRET",
+            "OPENCODE_SERVER_PASSWORD",
+            "OPENCODE_CONFIG_CONTENT",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        )
+        self.env.update(dict.fromkeys(secret_names, "not-for-scripts"))
+        scripts = self.asset / "environment"
+        scripts.mkdir()
+        with (self.asset / "task.toml").open("a") as config:
+            config.write(
+                '\n[tianluo.environment]\nprepare = "environment/prepare.py"\n'
+                'cleanup = "environment/cleanup.py"\n'
+            )
+        check = (
+            "import os\n"
+            f"assert not set({secret_names!r}).intersection(os.environ)\n"
+            "assert os.environ['TL_TASK_ID'] == 'total-001'\n"
+        )
+        (scripts / "prepare.py").write_text(
+            check + "for d in ('.git', '.fixture', '.claude', '.opencode'):\n"
+            "    os.makedirs('nested/' + d)\n"
+        )
+        (scripts / "cleanup.py").write_text(check)
+        job = self.start()
+        self.assertEqual(result(job)["cleanup_status"], "succeeded")
+        self.assertEqual(result(job)["verdict"], "pass")
+        trial = job / "trials/total-001/trial-001"
+        self.assertEqual(list((trial / "target/artifacts/nested").iterdir()), [])
+        self.assertTrue((trial / "target/artifacts/answer.txt").is_file())
+        manifest = read(job / "manifest.json")
+        self.assertEqual(manifest["runtime_type"], "fixture")
+        self.assertEqual(manifest["runtime_version"], "3.2.1")
+        self.assertEqual(manifest["adapter_version"], "1")
+        self.assertEqual(manifest["model_config"]["model"], "fixture/configured")
+        metrics = read(trial / "metrics.json")
+        self.assertEqual(metrics["token_usage"]["target"], {"input": 12, "output": 7})
+        models = {"target": ["fixture/observed"], "judge": ["fixture/observed"]}
+        self.assertEqual(metrics["actual_models"], models)
+        self.assertEqual(read(job / "reports/summary.json")["actual_models"], models)
 
     def test_environment_and_bad_evaluations(self):
         scripts = self.asset / "environment"
@@ -192,6 +243,50 @@ class Runtime(unittest.TestCase):
 
 
 class Contracts(unittest.IsolatedAsyncioTestCase):
+    def test_registry_checks_contract_before_detection(self):
+        async def invalid_poll(self):
+            pass
+
+        for overrides, error in (
+            ({"type": ""}, "type"),
+            ({"version": None}, "version"),
+            ({"spec": None}, "AdapterSpec"),
+            ({"skill_directory": None}, "skill_directory"),
+            ({"find_session": None}, "find_session"),
+            ({"restore_submission": None}, "restore_submission"),
+            ({"poll": lambda *args: None}, "同步/异步"),
+            ({"poll": invalid_poll}, "参数"),
+            ({"respond": None}, "respond"),
+            ({}, "重复"),
+        ):
+            with self.subTest(error=error), patch.object(registry, "import_module") as module:
+                module.return_value.ADAPTER = type("BadAdapter", (OpenCodeAdapter,), overrides)
+                with self.assertRaisesRegex(ValueError, error):
+                    registry.discover()
+
+    async def test_connection_hints_come_from_adapters(self):
+        class Driver:
+            spec = AdapterSpec(hint="Set MY_RUNTIME")
+
+            @classmethod
+            def detect(cls, workspace):
+                return False
+
+        with (
+            patch.object(registry, "discover", return_value={"demo": Driver}),
+            self.assertRaisesRegex(ValueError, "MY_RUNTIME") as error,
+        ):
+            await registry.bind(Path.cwd())
+        self.assertNotIn("TL_OPENCODE_URL", str(error.exception))
+
+    async def test_undeclared_native_question_is_rejected_before_sending(self):
+        trial = object.__new__(Trial)
+        trial.state = {"sent": {}}
+        trial.adapter = type("Driver", (), {"spec": AdapterSpec(hint="text only")})()
+        with self.assertRaisesRegex(ValueError, "不支持原生问答"):
+            await trial.send("target", [["yes"]], Event("question", "q1"))
+        self.assertNotIn("operation", trial.state)
+
     async def test_detect_none_or_ambiguous(self):
         class Driver:
             type = "demo"
@@ -210,6 +305,10 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
     async def test_strict_scores(self):
         with tempfile.TemporaryDirectory() as path:
             output = Path(path)
+            (output / "reward.json").write_text('{"reward":0,"verdict":"fail"}')
+            (output / "reward-details.json").write_text('{"reason":"missing artifact"}')
+            with self.assertRaisesRegex(ValueError, r"reward-details\.json.*verdict"):
+                validate(output, "full")
             (output / "reward-details.json").write_text('{"verdict":"fail","reason":"x"}')
             for raw in ["null", "false", "5", "NaN", "1e999", "-1", '"0.8"', '1,"reward":0.2']:
                 (output / "reward.json").write_text('{"reward":' + raw + "}")

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from ...core.store import write
-from ..base import Event
+from ..base import AdapterSpec, Event, SessionExport
 
 
 class TransientReadError(RuntimeError):
@@ -68,7 +68,13 @@ def _loaded(messages: list[dict], name: str, expected: Path) -> bool:
 
 class OpenCodeAdapter:
     type = "opencode"
-    version = "0.2.0"
+    version = "0.3.0"
+    spec = AdapterSpec(
+        hint="检查 TL_OPENCODE_URL，参见 references/opencode.md",
+        private_dirs=(".opencode",),
+        secret_env=("OPENCODE_SERVER_PASSWORD", "OPENCODE_CONFIG_CONTENT"),
+        native_questions=True,
+    )
 
     def __init__(self, endpoint: str):
         url = urlsplit(endpoint)
@@ -110,6 +116,7 @@ class OpenCodeAdapter:
         identity = [adapter._url.netloc, paths["home"], paths["state"], paths["config"]]
         adapter.instance_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         config = await adapter._get("/config", workspace)
+        adapter.runtime_version = health["version"]
         adapter.model_config = {"opencode_version": health["version"], "model": config.get("model")}
         return adapter
 
@@ -324,12 +331,24 @@ class OpenCodeAdapter:
             await self._messages(session_id, workspace), name, self.skill_directory(workspace, name)
         )
 
-    async def export(self, session_id: str, workspace: Path, dest: Path) -> dict:
+    async def export(self, session_id: str, workspace: Path, dest: Path) -> SessionExport:
         await self._check(session_id, workspace)
         info = await self._get(f"/session/{session_id}", workspace)
         messages = await self._messages(session_id, workspace)
         write(dest / "session.json", {"session": info, "messages": messages})
-        return info.get("tokens") or {}
+        models = []
+        for message in messages:
+            meta = message["info"]
+            model, provider = meta.get("modelID"), meta.get("providerID")
+            if meta.get("role") != "assistant" or meta.get("error"):
+                continue
+            if not isinstance(model, str) or not model.strip():
+                continue
+            model = model.strip()
+            if isinstance(provider, str) and provider.strip():
+                model = f"{provider.strip()}/{model}"
+            models.append(model)
+        return SessionExport(usage=info.get("tokens") or {}, models=tuple(dict.fromkeys(models)))
 
 
 ADAPTER = OpenCodeAdapter

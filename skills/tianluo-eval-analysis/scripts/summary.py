@@ -48,6 +48,11 @@ def summarize(job):
     scored = [r for r in terminal if valid(r)]
     passed = sum(r["verdict"] == "pass" for r in scored)
     count, n = len(scored), len(rows)
+    # A session can finish and report its models before the Trial reaches TERMINAL.
+    models = defaultdict(list)
+    for row in rows:
+        for role, names in row["metrics"].get("actual_models", {}).items():
+            models[role].extend(names)
     usage = defaultdict(list)
     for row in terminal:
         for key, value in tokens(row["metrics"].get("token_usage")):
@@ -70,6 +75,7 @@ def summarize(job):
         cleanup_failures=sum(r["cleanup_status"] == "failed" for r in terminal),
         durations={key: stats(r["metrics"].get(key) for r in terminal) for key in DURATIONS},
         token_usage={key: stats(values) for key, values in sorted(usage.items())},
+        actual_models={role: list(dict.fromkeys(names)) for role, names in models.items() if names},
     )
     if job["mode"] == "rejudge":
         evidence = Counter(r["evidence_status"] for r in rows)

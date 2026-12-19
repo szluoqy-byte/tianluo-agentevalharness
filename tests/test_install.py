@@ -1,4 +1,4 @@
-"""Offline installation checks. No OpenCode service, model calls or Job execution."""
+"""Offline installation checks. No runtime, model calls or Job execution."""
 
 import json
 import shutil
@@ -13,19 +13,22 @@ ENTRIES = {"design": "create", "review": "validate", "run": "run", "analysis": "
 
 
 class InstallationTests(unittest.TestCase):
+    platform = "opencode"
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
         self.source = self.home / "源 目录"
-        self.cli = self.source / "examples/install_opencode.py"
+        self.cli = self.source / f"examples/install_{self.platform}.py"
         self.cli.parent.mkdir(parents=True)
-        shutil.copy2(ROOT / "examples/install_opencode.py", self.cli)
+        for platform in {"opencode", self.platform}:
+            shutil.copy2(ROOT / f"examples/install_{platform}.py", self.cli.parent)
         shutil.copytree(ROOT / "skills", self.source / "skills")
         self.project = self.home / "示例 项目"
         self.project.mkdir()
-        self.dest = self.project / ".opencode/skills"
-        self.backups = self.project / ".opencode/tianluo-backups"
+        self.dest = self.project / f".{self.platform}/skills"
+        self.backups = self.dest.parent / "tianluo-backups"
 
     def invoke(self, *args, stdin="", success=True):
         result = subprocess.run(
@@ -139,3 +142,22 @@ class InstallationTests(unittest.TestCase):
                 self.assertTrue(path.is_symlink())
                 self.assertFalse(list(outside.iterdir()))
                 path.unlink()
+
+
+class ClaudeInstallationTests(InstallationTests):
+    platform = "claude"
+
+    def test_claude_update_leaves_opencode_installation_alone(self):
+        self.assertIn("Claude Code", self.invoke(self.cli, "--help"))
+        self.invoke(self.cli.parent / "install_opencode.py", "--project", self.project)
+        entry = Path("skills/tianluo-eval-review/SKILL.md")
+        other = self.project / ".opencode" / entry
+        other.write_text(other.read_text() + "\nOpenCode customization\n")
+        original = other.read_bytes()
+        self.install("--only", "review")
+        current = self.project / ".claude" / entry
+        current.write_text(current.read_text() + "\nClaude customization\n")
+        self.install("--only", "review", "--update")
+        self.install("--only", "review", "--check")
+        self.assertEqual(other.read_bytes(), original)
+        self.assertFalse((self.project / ".opencode/tianluo-backups").exists())

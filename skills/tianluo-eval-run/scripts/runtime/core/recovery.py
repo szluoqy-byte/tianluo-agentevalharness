@@ -34,8 +34,7 @@ async def reconcile(trial):
         role = pending["role"]
         op = pending["id"]
         if pending["kind"] == "create":
-            lookup = getattr(adapter, "find_session", None)
-            sid = await lookup(role, trial.cwd(role), op) if lookup else None
+            sid = await adapter.find_session(role, trial.cwd(role), op)
             if not sid or sid in sessions.values():
                 raise RecoveryRequired(f"{role} 无法唯一匹配原会话，禁止重复创建")
             sessions[role] = sid
@@ -53,11 +52,10 @@ async def reconcile(trial):
     receipts = state.get("submissions", {}).copy()
     if pending and pending["kind"] == "submit":
         receipts[pending["role"]] = pending["id"]
-    restore = getattr(adapter, "restore_submission", None)
     for role, op in receipts.items():
         if role in state["stopped"]:
             continue
-        if not restore or not await restore(sessions[role], trial.cwd(role), op):
+        if not await adapter.restore_submission(sessions[role], trial.cwd(role), op):
             raise RecoveryRequired(f"{role} 原消息无法确认，未重复发送")
     if pending and pending["kind"] == "submit":
         trial.acknowledged()

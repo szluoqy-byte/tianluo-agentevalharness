@@ -121,18 +121,29 @@ class Document:
 
 def identity(job):
     name = job["job_id"]
-    return f"{name}（模型配置 {job['model']}）" if job.get("model") else name
+    return f"{name}（配置模型 {job['model']}）" if job.get("model") else name
 
 
 def describe_job(doc, job, root, output, label):
     if label:
         doc.block(label, "h2")
+    runtime = job["runtime_type"]
+    if job["runtime_version"]:
+        runtime += f" {job['runtime_version']}"
     doc.block(
-        f"{identity(job)}　·　{job['runtime_type']} / {job['adapter_version']}　·　"
+        f"{job['job_id']}　·　运行态 {runtime}　·　适配器版本 {job['adapter_version']}　·　"
         f"{job['created_at']}　·　{job['state']}"
     )
     if job["partial"]:
         doc.block(f"未完成 · 这是部分报告，还有 {job['planned'] - job['terminal']} 条尚未归档。")
+    roles = {"target": "Target", "user": "模拟用户", "judge": "Judge"}
+    if job["mode"] == "rejudge":
+        roles = {"judge": "Judge"}
+    actual = ["、".join(job["actual_models"].get(role, [])) or None for role in roles]
+    doc.table(
+        ["配置模型", *(f"{name} 实际模型" for name in roles.values())],
+        [[job.get("model"), *actual]],
+    )
     doc.highlights(
         [
             ("总体通过率", pct(job["overall_pass_rate"])),

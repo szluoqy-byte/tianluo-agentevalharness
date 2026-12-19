@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..adapters.registry import installed_specs
+
 
 def now():
     return datetime.now(UTC).isoformat()
@@ -68,6 +70,11 @@ def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
     """Copy ordinary files only. Never follow session-supplied links into other trials."""
     if source.is_symlink() or not source.is_dir():
         raise ValueError(f"不是有效目录: {source}")
+    excluded = set()
+    if artifacts:
+        excluded.add(".git")
+        for spec in installed_specs():
+            excluded.update(spec.private_dirs)
     skipped = []
     dest.mkdir(parents=True, exist_ok=True)
     for root, dirs, files in os.walk(source):
@@ -76,7 +83,7 @@ def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
         out.mkdir(exist_ok=True)
         for name in list(dirs):
             path = base / name
-            if path.is_symlink() or (artifacts and name in {".git", ".opencode"}):
+            if path.is_symlink() or name in excluded:
                 dirs.remove(name)
                 skipped.append(str(path.relative_to(source)))
         for name in files:

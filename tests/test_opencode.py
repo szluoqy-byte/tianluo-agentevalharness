@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -66,6 +67,29 @@ class OpenCodeProtocol(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(_loaded(messages, "evaluate", Path("/global/evaluate")))
         state["status"] = "error"
         self.assertFalse(_loaded(messages, "evaluate", Path("/global/evaluate")))
+
+    async def test_export_observes_only_session_assistant_models(self):
+        adapter = OpenCodeAdapter("http://127.0.0.1:4096")
+        sid = "ses_1"
+        adapter._directories[sid] = Path.cwd()
+        messages = [
+            {"info": {"sessionID": sid, "role": role, "providerID": "local", "modelID": model}}
+            for role, model in (
+                ("user", "requested"),
+                ("assistant", "first"),
+                ("assistant", "first"),
+                ("assistant", "second"),
+                ("assistant", None),
+            )
+        ]
+        messages.append(
+            {"info": {"sessionID": sid, "role": "assistant", "modelID": "failed", "error": "x"}}
+        )
+        adapter._get = AsyncMock(side_effect=[{"tokens": {"input": 5}}, messages])
+        with tempfile.TemporaryDirectory() as dest:
+            result = await adapter.export(sid, Path.cwd(), Path(dest))
+        self.assertEqual(result.usage, {"input": 5})
+        self.assertEqual(result.models, ("local/first", "local/second"))
 
     async def test_binding_and_session_boundaries(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -173,6 +197,14 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
         (trial,) = (job / "trials/ticket-001").iterdir()
         score = json.loads((trial / "result.json").read_text())
         self.assertEqual(score.get("verdict"), "pass", score)
+        manifest = json.loads((job / "manifest.json").read_text())
+        self.assertEqual(manifest["runtime_version"], self.adapter.runtime_version)
+        self.assertEqual(manifest["model_config"]["model"], "test/test-model")
+        summary = json.loads((job / "reports/summary.json").read_text())
+        self.assertEqual(
+            summary["actual_models"],
+            {role: ["test/test-model"] for role in ("target", "user", "judge")},
+        )
         ticket = json.loads((trial / "target/artifacts/ticket.json").read_text())
         self.assertEqual(ticket["assignee"], "小王")
         self.assertEqual(ticket["priority"], "P2")

@@ -8,6 +8,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "skills"
 ENTRIES = {"design": "create", "review": "validate", "run": "run", "analysis": "analyze"}
+PROJECT_DIRS = {"OpenCode": ".opencode", "Claude Code": ".claude"}
 
 
 def check_directory(path):
@@ -40,10 +41,10 @@ def matches_name(files, name):
     )
 
 
-def install(project, roles, check=False, update=False):
+def install(project, roles, check=False, update=False, *, platform="OpenCode"):
     if not project.is_dir():
         raise ValueError(f"请指定已有项目目录 {project}")
-    base = project / ".opencode"
+    base = project / PROJECT_DIRS[platform]
     dest = base / "skills"
     backups = base / "tianluo-backups"
     check_directory(base)
@@ -118,8 +119,8 @@ def install(project, roles, check=False, update=False):
     return 0
 
 
-def main():
-    parser = argparse.ArgumentParser(description="将天罗 Skill 复制到指定 OpenCode 项目，无需模型")
+def main(platform="OpenCode"):
+    parser = argparse.ArgumentParser(description=f"将天罗 Skill 复制到指定 {platform} 项目，无需模型")
     parser.add_argument("--project", required=True, help="已有的项目目录")
     parser.add_argument("--only", choices=ENTRIES, nargs="+", default=tuple(ENTRIES), help="仅处理所列 Skill")
     mode = parser.add_mutually_exclusive_group()
@@ -129,7 +130,8 @@ def main():
     if not args.project.strip():
         parser.error("项目目录不能为空")
     try:
-        return install(Path(args.project).expanduser().resolve(), args.only, args.check, args.update)
+        project = Path(args.project).expanduser().resolve()
+        return install(project, args.only, args.check, args.update, platform=platform)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

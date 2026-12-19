@@ -9,12 +9,18 @@
 | FR-RUN-01 至 03 | [平台集成](test_opencode.py)、[本地演示](demo.py) | 独立 Target 和 Judge、指定 Skill、脚本和多轮、混合评估、并发与完成屏障 |
 | FR-RUN-04、05 | [运行测试](test_runtime.py)、[断点测试](test_recovery.py)、[中断演示](demo.py) | 后台、取消、恢复、瞬态读取重试。未知回执不重放。多 Job 在真实外部环境的长期运行仍需验收 |
 | FR-RUN-06、07 | [运行测试](test_runtime.py)、[平台集成](test_opencode.py) | 连续补答、上限、重复事件、权限边界。真实模型遵循主动纠正授权和未知信息规则仍待验收 |
-| FR-RT-01、02 | [注册与调度](test_runtime.py)、[OpenCode](test_opencode.py) | 绑定、歧义、实例归属、会话隔离。当前依赖显式注入本机服务地址。Claw 尚未接入 |
+| FR-RT-01、02 | [注册与调度](test_runtime.py)、[OpenCode](test_opencode.py)、[Claude Code](test_claude_code.py) | 第三个适配器自动发现、接口与能力校验、跨平台凭证与目录过滤、实例绑定、模型追溯、停止和接管。Claw 尚未接入 |
 | FR-EVD-01、FR-RES-01、02 | [运行测试](test_runtime.py)、[平台集成](test_opencode.py) | 证据、原生记录、非法评分、工作空间归档。文件系统不具备沙箱级隔离 |
 | FR-ANA-01 至 03 | [分析测试](test_analysis.py)、[运行测试](test_runtime.py) | 三类报告、原分母、重评不重放、配对与排除项。报告通过本地 Analysis CLI 生成 |
 | FR-PKG-01、02 | [资产](test_assets.py)、[运行](test_runtime.py)、[分析](test_analysis.py) | 逐目录复制与离线 CLI。四个 Skill 在真实模型会话中的自然语言发现和调用仍待验收 |
 | NFR-01 至 04 | [资产](test_assets.py)、[运行](test_runtime.py)、[平台集成](test_opencode.py) | 标准库、自包含、独立会话、快照和模拟 Adapter。仅针对可信任务 |
 | NFR-05 至 07 | [分析](test_analysis.py)、[断点](test_recovery.py)、[运行](test_runtime.py) | 进度、日志、阶段耗时、结果一致性与恢复。无法确认旧会话时应暂停 |
+
+## Claude Code 离线验证
+
+`python3.11 -B -m unittest discover -s tests -p test_claude_code.py` 默认只运行协议和进程检查。设置 `TL_CLAUDE_INTEGRATION=1` 后额外执行一条工单。默认使用 PATH 上的 `claude`，也可设置 `TL_CLAUDE_CODE_BIN` 指向本机 CLI。完整命令见[离线试跑](../README.md#离线试跑)。
+
+已在 Claude Code 2.1.353 验证临时项目安装和 CLI 执行。[本地 Messages 服务](claude_fixture.py)在独立配置里提供固定回复，不继承真实模型凭据。工具调用和文件写入由 CLI 完成。测试检查三会话独立、原会话续聊、模拟用户无工具、评分 Skill 路径和报告。真实模型的业务判断与网关兼容性仍待单独验证。
 
 ## 小样本核对
 

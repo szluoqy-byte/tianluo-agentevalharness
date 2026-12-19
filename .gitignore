@@ -6,4 +6,5 @@ __pycache__/
 .DS_Store
 /jobs/
 /.opencode/tianluo-backups/
+/.claude/tianluo-backups/
 .env

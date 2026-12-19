@@ -4,14 +4,16 @@
 
 | 文件 | 如何使用 |
 |---|---|
-| `manifest.json` | 读取协议版本、运行态、Adapter 版本、创建时间与任务列表。任务包含 `task_id`、`input_hash`、`eval_hash`、`snapshot_path`。 |
+| `manifest.json` | 读取协议版本、运行态及可选的 `runtime_version`、适配器版本 `adapter_version`、创建时间与任务列表。任务包含 `task_id`、`input_hash`、`eval_hash`、`snapshot_path`。 |
 | `config.json` | `mode` 为 full 或 rejudge。每个任务的重复编号从 1 到 `repeat`。 |
 | `status.json` | 核对 Job ID、当前状态和计划数。`planned` 等于任务数乘重复次数。 |
 | `trials/<task_id>/<trial_id>/result.json` | 按 Task 和 `repeat_index` 对齐。仅 `phase=TERMINAL` 计为终态。仅 `outcome=COMPLETED` 可给出 pass/fail 和 0 至 1 的有限数值评分。 |
-| 同目录 `metrics.json` | 可用耗时按秒记录。Token 用量按角色和指标分开统计。缺失值不计入样本。 |
+| 同目录 `metrics.json` | 可用耗时按秒记录。Token 用量按角色和指标分开统计。可选字段 `actual_models` 以角色名为键，值为模型名称数组。缺失值不计入样本。 |
 | 同目录 `verifier/` | 若明细未提供原因，可从 `reward-details.json` 或重评时的 `insufficient-evidence.json` 补读原因。 |
 
 ## 单 Job
+
+`summary.json` 的 `model` 只保留 `manifest.json` 中的配置模型 `model_config.model`。`actual_models` 按 `target`、`user`、`judge` 分别汇总本次 Job 已记录的实际模型并去重，保留各 Trial 的原始明细。重评只展示本次 Judge 的实际模型。旧归档和采集缺失的角色显示 N/A，不用配置值推断。
 
 总体通过率以计划数为分母，有效通过率以有效判定数为分母。有效评估率和完成率的分母都是计划数。只对有效判定计算平均分。异常和取消不记业务失败。清理失败单列，不修改分数。P95 使用从小到大排序后第 `ceil(0.95 × 样本数)` 个值。无可用样本或分母为零时，JSON 为 null，文档显示 N/A。
 

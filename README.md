@@ -2,11 +2,11 @@
 
 一套由四个原生 Skill 组成的 Agent 评测工具。给定一组任务，Run 让 Target 执行指令，按需让模拟用户与它对话，再让独立的 Judge 加载指定评估 Skill。每次执行都保留原始记录、交付物、评分与报告。
 
-当前为 OpenCode 首个可运行版本。在 macOS、Python 3.11 和 OpenCode 1.17.8 上做了本机验证。运行脚本只用 Python 标准库，Run 需要 POSIX 文件锁和进程组。无需 Web 应用、数据库或 Harbor。Claw 适配尚未实现。
+支持 OpenCode 和 Claude Code。已在 macOS、Python 3.11、OpenCode 1.17.8 和 Claude Code 2.1.353 上本机验证。运行脚本只用 Python 标准库，Run 需要 POSIX 文件锁和进程组。无需 Web 应用、数据库或 Harbor。Claw 适配尚未实现。
 
 | 目标 | 入口 | 是否调用真实模型 |
 |---|---|---|
-| 在自己的 OpenCode 项目启用天罗 | [安装与检查](#安装与检查) | 复制、校验文件均不调用 |
+| 在 OpenCode 或 Claude Code 项目启用天罗 | [安装与检查](#安装与检查) | 复制、校验文件均不调用 |
 | 在目标项目创建一条任务并检查格式 | [安装后离线验收](#安装后离线验收) | 不调用 |
 | 从源码查看整套运行流程 | [离线试跑](#离线试跑) | 使用本机固定响应 |
 | 在项目里实际评测 | [连接模型并运行](#连接模型并运行) | 会调用，可能计费 |
@@ -14,7 +14,16 @@
 
 ## 离线试跑
 
-在仓库根目录执行，确保 `python3.11` 和 `opencode` 在 PATH 中。
+以下两种试跑都在仓库根目录执行。按安装的工具选择一条即可。
+
+**Claude Code** 使用本机 CLI 和临时模拟接口，安装并执行一条多轮工单，检查会话、交付、评分 Skill 和自动报告。测试结束后删除临时项目。需要 `claude` 在 PATH 中，也可把下方的 `claude` 替换为绝对路径。
+
+```sh
+TL_CLAUDE_CODE_BIN=claude TL_CLAUDE_INTEGRATION=1 \
+python3.11 -B -m unittest discover -s tests -p test_claude_code.py
+```
+
+**OpenCode** 使用本机服务和临时模拟接口。确保 `python3.11` 和 `opencode` 在 PATH 中。
 
 ```sh
 python3.11 tests/demo.py --count 1
@@ -38,7 +47,7 @@ python3.11 tests/demo.py --count 3 --restart-worker
 
 ## 安装与检查
 
-四个 Skill 均可独立复制。要在运行结束后自动生成报告，将 Run 和 Analysis 放到同一个 `.opencode/skills/` 目录下。安装示例只需 Python 3.11+，无需启动 OpenCode 或准备模型密钥。
+四个 Skill 均可独立复制。要在运行结束后自动生成报告，将 Run 和 Analysis 放到同一平台的技能目录下。安装示例只需 Python 3.11+，无需启动 OpenCode 或准备模型密钥。
 
 | Skill | 用途 |
 |---|---|
@@ -49,7 +58,17 @@ python3.11 tests/demo.py --count 3 --restart-worker
 
 ### 从天罗仓库安装
 
-在**天罗仓库根目录**执行。把 `PROJECT` 改为已有项目的绝对路径，路径含空格时保留引号。
+在**天罗仓库根目录**执行。把 `PROJECT` 改为已有项目的绝对路径，路径含空格时保留引号。按平台选一组安装命令，两个目录也可以共存。
+
+**Claude Code** 安装到 `.claude/skills/`。
+
+```sh
+PROJECT="/absolute/path/to/project"
+python3.11 examples/install_claude.py --project "$PROJECT" &&
+python3.11 examples/install_claude.py --project "$PROJECT" --check
+```
+
+**OpenCode** 安装到 `.opencode/skills/`。
 
 ```sh
 PROJECT="/absolute/path/to/project"
@@ -60,24 +79,25 @@ python3.11 examples/install_opencode.py --project "$PROJECT" --check
 看到四行“一致”即通过文件检查。项目中的脚本、模板、说明随各 Skill 单独复制。安装示例不修改全局配置、模型、权限或项目的 Git 忽略规则。安装完成后可移走天罗源码。
 
 - 只安装部分能力时，在安装和检查命令末尾都加 `--only run analysis`，或选用 `design`、`review`。
-- 手动安装时，直接将需要的 `skills/tianluo-eval-*` 目录复制到目标项目的 `.opencode/skills/` 下，保留目录名。每个目录中应直接包含 `SKILL.md`。
+- 手动安装时，直接将需要的 `skills/tianluo-eval-*` 目录复制到所选平台的技能目录下，保留目录名。每个目录中应直接包含 `SKILL.md`。
 - 仅检查时使用 `--check`。一致返回 0，缺少或有差异返回 1，参数或文件访问错误返回 2。此检查不验证模型可用性。
 
 ### 已有安装与更新
 
-重复安装会保留内容相同的目录。发现同名但内容不同的 Skill 时，默认整批停止并提示差异。先检查该目录中的本地修改。确认要更新后，从**天罗仓库根目录**单独执行下面的命令。更新前请等正在使用旧版的 Job 完成。
+重复安装会保留内容相同的目录。发现同名但内容不同的 Skill 时，默认整批停止并提示差异。先检查该目录中的本地修改。确认要更新后，从**天罗仓库根目录**执行对应平台的安装命令并加上 `--update`。更新前请等正在使用旧版的 Job 完成。下面以 Claude Code 为例，更新 OpenCode 时使用 `install_opencode.py`。
 
 ```sh
-python3.11 examples/install_opencode.py --project "$PROJECT" --update
+python3.11 examples/install_claude.py --project "$PROJECT" --update
 ```
 
-`--update` 补齐缺少项，并将有差异的旧目录移到项目的 `.opencode/tianluo-backups/<本次备份>/` 后再替换。需要回退时，先移走对应的新目录，再将备份中的原目录放回 `.opencode/skills/`。遇到同名文件、符号链接、原目录缺失 `SKILL.md` 或名称不符时请人工核对。将 `.env` 和 `.env.*` 存放在 Skill 目录之外。
+`--update` 补齐缺少项，并将有差异的旧目录移到对应平台的 `.claude/tianluo-backups/` 或 `.opencode/tianluo-backups/` 下的独立备份目录后再替换。需要回退时，先移走对应的新目录，再将备份中的原目录放回原平台的技能目录。遇到同名文件、符号链接、原目录缺失 `SKILL.md` 或名称不符时请人工核对。将 `.env` 和 `.env.*` 存放在 Skill 目录之外。
 
 ## 安装后离线验收
 
 先进入**目标项目根目录**，在刚才的终端执行 `cd "$PROJECT"` 即可。以下命令使用安装后的 Design 和 Review，只创建并检查一条新任务，不启动模型、会话或 Job。若 `demo-eval` 已存在，先换一个新名称，生成器拒绝覆盖已有目录。
 
 ```sh
+# 使用 Claude Code 时设为 "$PWD/.claude/skills"
 SKILLS="$PWD/.opencode/skills"
 DATASET="$PWD/demo-eval"
 python3.11 "$SKILLS/tianluo-eval-design/scripts/create.py" --out "$DATASET" <<'JSON'
@@ -98,7 +118,9 @@ JSON
 python3.11 "$SKILLS/tianluo-eval-review/scripts/validate.py" "$DATASET" --json
 ```
 
-### 用 OpenCode 对话调用
+### 用对话调用
+
+在 Claude Code 项目根目录打开新会话，输入 `/tianluo-eval-review` 并附上审查要求。四个 Skill 的目录名均可用作斜杠命令。需要执行任务时参见 [Claude Code 连接说明](skills/tianluo-eval-run/references/claude-code.md)。
 
 要确认 OpenCode 实际发现了哪些 Skill，可在目标项目根目录运行以下命令。它只显示天罗 Skill 的名称和来源路径。确认路径指向当前项目的 `.opencode/skills/`，若出现其他项目或全局副本，请先排查同名安装。
 
@@ -111,7 +133,7 @@ for item in json.load(sys.stdin):
 '
 ```
 
-在目标项目打开新会话。需要让模型代为操作时，可选用下列说法。**在 OpenCode 中发起对话本身可能计费**。若只是离线检查，使用上面的命令即可。
+两个平台都可以使用下列说法。**在模型中发起对话本身可能计费**。若只是离线检查，使用上面的命令即可。
 
 | 目的 | 可直接发送的请求 |
 |---|---|
@@ -122,45 +144,60 @@ for item in json.load(sys.stdin):
 
 ## 连接模型并运行
 
-**以下启动命令会使用真实模型。** 在目标项目里，按[本机服务连接说明](skills/tianluo-eval-run/references/opencode.md)准备 OpenCode v1 服务，将运行器的 `TL_OPENCODE_URL` 和认证环境指向该服务。地址应为 OpenCode 的监听地址，模型代理的 `/v1` 地址不能用于会话控制。
+**以下启动命令会调用真实模型，可能计费。** 在目标项目根目录按当前平台选择一组环境变量，再执行下方通用命令。若同时检测到两个运行态，Run 会停止并报告歧义。
 
-以下命令在目标项目根目录运行刚创建的 `demo-eval`，前台等待评测结束。如果上一步修改了数据集名称，请同步修改 `DATASET`。单条多轮任务可能产生多次模型调用。`--repeat 1` 表示每条任务执行一次。要控制范围，先核对评审输出里的 `task_count`。
+**Claude Code** 使用[已认证的本机 CLI](skills/tianluo-eval-run/references/claude-code.md)。在普通终端中设置可执行文件名或绝对路径。在 Claude Code 内调用时可自动识别。默认沿用该 CLI 的模型，支持用 `TL_CLAUDE_CODE_MODEL` 指定模型。多轮任务使用文本追问，禁用原生 `AskUserQuestion` 和子代理。请提前为可信任务配置必要的读写、Skill 和脚本权限。
 
 ```sh
+unset TL_OPENCODE_URL
+export TL_CLAUDE_CODE_BIN=claude
+SKILLS="$PWD/.claude/skills"
+```
+
+**OpenCode** 在普通终端按[连接说明](skills/tianluo-eval-run/references/opencode.md)绑定本机服务。请提供服务的监听地址和对应认证环境，不要把模型代理的 `/v1` 地址作为会话服务地址。
+
+```sh
+unset TL_CLAUDE_CODE_BIN
 export TL_OPENCODE_URL=http://127.0.0.1:4096
-RUN="$PWD/.opencode/skills/tianluo-eval-run/scripts/run.py"
+SKILLS="$PWD/.opencode/skills"
+```
+
+**运行一条样例**。这里使用上面离线创建的 `demo-eval`。若改过名称，请同步修改 `DATASET`。`--repeat 1` 会让数据集里的每条任务各执行一次，请先检查 `task_count`。多轮任务可能产生多次模型调用。
+
+```sh
+RUN="$SKILLS/tianluo-eval-run/scripts/run.py"
 DATASET="$PWD/demo-eval"
 python3.11 "$RUN" start --workspace "$PWD" --tasks "$DATASET" --foreground \
   --repeat 1 --target-concurrency 1 --judge-concurrency 1
 ```
 
-去掉 `--foreground` 可后台运行。两种方式都会返回 `job_dir`，请保存这个路径。关闭控制会话后，后台评测仍需原 OpenCode 服务保持在线。
+去掉 `--foreground` 可后台运行。两种方式都会返回 `job_dir`，请保存这个路径。OpenCode 后台任务需要保持原服务在线。Claude Code 直接使用本机进程，恢复时需保留 CLI、配置和会话目录。
 
 ## 查询和分析
 
-在目标项目将 `JOB` 替换为返回的 `job_dir`。以下两个命令都不调用模型。已生成报告时，直接打开 `$JOB/reports/report.html` 即可。
+从目标项目运行，`SKILLS` 沿用上一步所选平台的技能目录。将 `JOB` 替换为返回的 `job_dir`。以下两个命令都不调用模型。已生成报告时，直接打开 `$JOB/reports/report.html` 即可。
 
 ```sh
 JOB="/absolute/path/to/jobs/job_id"
-python3.11 "$PWD/.opencode/skills/tianluo-eval-run/scripts/run.py" status --job "$JOB"
+python3.11 "$SKILLS/tianluo-eval-run/scripts/run.py" status --job "$JOB"
 ```
 
 需要重新统计或补生成报告时，单独执行 Analysis。查看命令返回的新文件路径，旧报告会保留。
 
 ```sh
-python3.11 "$PWD/.opencode/skills/tianluo-eval-analysis/scripts/analyze.py" --job "$JOB"
+python3.11 "$SKILLS/tianluo-eval-analysis/scripts/analyze.py" --job "$JOB"
 ```
 
 | 看到的状态 | 如何处理 |
 |---|---|
 | `FINISHED` | 已落盘。查看 `reports/summary.json` 的 `passed`、`valid`、`exceptions` 和任务明细确认业务结果。 |
 | `report_state=unavailable` | 结果已保留。把 Analysis 安装在 Run 旁边，再用上面的分析命令补报告。 |
-| `RECOVERY_REQUIRED` | 先看 `blocked` 和 `worker.log`，确认原服务与会话状态。不要重新提交任务。 |
-| 未识别运行态或连接失败 | 确认服务在线、端口正确，并在调用 Run 的终端设置同一份连接和认证环境。 |
+| `RECOVERY_REQUIRED` | 先看 `blocked` 和 `worker.log`，确认原运行态与会话状态。不要重新提交任务。 |
+| 未识别运行态或连接失败 | 检查 Claude Code 的 CLI 路径和认证，或 OpenCode 服务的地址和端口。 |
 
 取消、恢复和历史重评各有独立命令，见[运行手册](skills/tianluo-eval-run/references/usage.md)。重评会重新调用 Judge，可能产生费用。
 
-## 源码仓库的真实模型示例
+## OpenCode 源码仓库示例
 
 ### 只验证一条多轮工单
 
@@ -194,10 +231,12 @@ python3.11 skills/tianluo-eval-run/scripts/run.py start --foreground \
 
 ## 适用范围
 
-只运行可信资产。独立会话和工作目录不提供系统级沙箱，外部业务状态、文件访问权限及共享记忆仍由使用者管理。模拟用户无工具权限，平台权限请求不会自动批准。原生记录可能包含任务数据、工具输出和路径，分享前请检查。本仓库已忽略 `/jobs/`。在其他项目中也建议将 `/jobs/` 和 `/.opencode/tianluo-backups/` 加入本地忽略规则。
+只运行可信资产。独立会话和工作目录不提供系统级沙箱，外部业务状态、文件访问权限及共享记忆仍由使用者管理。模拟用户无工具权限，平台权限请求不会自动批准。原生记录可能包含任务数据、工具输出和路径，分享前请检查。本仓库已忽略 `/jobs/`。在其他项目中也建议将 `/jobs/`、`/.claude/tianluo-backups/` 和 `/.opencode/tianluo-backups/` 加入本地忽略规则。
 
 ## 开发验证
 
+新增 Agent Runtime 时，在 Run Skill 的 `scripts/runtime/adapters/<名称>/adapter.py` 导出适配器类。注册器会自动发现并检查接口。详见[适配器开发说明](skills/tianluo-eval-run/references/adapters.md)和[离线示例](tests/fixture_adapter.py)。
+
 [验收覆盖与剩余工作](tests/README.md) 按需求编号列出验证入口和已知边界。仅检查断点和网络重试时可运行 `python3.11 -m unittest discover -s tests -p test_recovery.py`，不启动模型或评测任务。
 
-`python3.11 -m unittest discover -s tests` 运行本地协议与模拟测试。默认关闭真实 OpenCode 集成和大批量场景。日常验证优先用两条样例的 `tests/demo.py`。仅在明确需要扩大覆盖时启用 `TL_OPENCODE_INTEGRATION=1` 或 `TL_LARGE_TESTS=1`。这些变量仅供测试使用，不改变用户提交的真实评测规模。
+`python3.11 -m unittest discover -s tests` 运行本地协议与模拟测试。默认关闭真实 CLI 集成和大批量场景。日常验证优先用两条样例的 `tests/demo.py`。仅在明确需要扩大覆盖时启用 `TL_OPENCODE_INTEGRATION=1`、`TL_CLAUDE_INTEGRATION=1` 或 `TL_LARGE_TESTS=1`。这些变量仅供测试使用，不改变用户提交的真实评测规模。

@@ -24,6 +24,7 @@ OPENCODE_ENABLE_QUESTION_TOOL=1 opencode serve --hostname 127.0.0.1 --port 4096
 
 ## 会话与证据
 
+- Run 记录服务版本和 `/config` 返回的配置模型，并从本会话的助手消息提取 `providerID/modelID`。如果只返回 `modelID`，则仅记录该值。用户消息指定的模型和错误消息不计入实际模型。
 - Target、模拟用户和 Judge 使用独立的普通会话。仅模拟用户会话禁用所有工具。执行和判分沿用平台已有权限。平台请求权限时，Run 不会授权，按异常处理。
 - 直接追问通过原会话续聊。启用原生 [question 工具](https://opencode.ai/v1/docs/tools/#question) 后，Run 把答案提交给匹配会话的请求 ID，避免重复发送用户消息。终止时核实会话已空闲，拒绝残留的本会话问题或权限请求，并复查是否已清空。
 - Judge 工作目录下的 `.opencode/skills/<name>/` 保存本次 Eval Skill。需有成功的原生 skill 调用且工具返回目录匹配。若名称冲突导致加载了全局副本，评估按异常处理。

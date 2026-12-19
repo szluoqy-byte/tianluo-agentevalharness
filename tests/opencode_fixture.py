@@ -269,6 +269,9 @@ def local_opencode():
                 os.environ,
                 {
                     "TL_OPENCODE_URL": f"http://127.0.0.1:{port}",
+                    "TL_CLAUDE_CODE_BIN": "",
+                    "CLAUDE_CODE_SESSION_ID": "",
+                    "CLAUDECODE": "",
                     "OPENCODE_SERVER_USERNAME": "opencode",
                     "OPENCODE_SERVER_PASSWORD": password,
                 },

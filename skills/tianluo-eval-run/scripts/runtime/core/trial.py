@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from time import time
 
+from ..adapters.base import SessionExport
 from . import dialogue, environment, evaluator, evidence
 from .recovery import RecoveryRequired, reconcile
 from .store import copy_files, now, read, write
@@ -39,6 +40,7 @@ class Trial:
                 "user_duration_sec": None,
                 "total_duration_sec": None,
                 "token_usage": {},
+                "actual_models": {},
             },
         )
         self.result = self._get(
@@ -117,6 +119,8 @@ class Trial:
         turn = len(self.state.get("messages", []))
         if self.state.setdefault("sent", {}).get(role) == turn:
             return
+        if event and not self.adapter.spec.native_questions:
+            raise ValueError("当前运行态不支持原生问答，无法回填")
         op = self.intent(
             role,
             "answer" if event else "submit",
@@ -134,8 +138,7 @@ class Trial:
     async def receive(self, role):
         sid = self.state["sessions"][role]
         seen = self.state["seen"].setdefault(role, [])
-        # One OpenCode poll performs several HTTP reads. Back off while the same
-        # turn is busy, then check immediately again on the next exchange.
+        # Back off within one turn and reset on the next exchange.
         delay = 0.15
         while True:
             self.check_cancel()
@@ -155,6 +158,8 @@ class Trial:
                 raise RuntimeError(f"{role} 等待平台权限{label}，禁止代批")
             if event.kind not in ("question", "turn_end"):
                 raise RuntimeError(f"{role} 执行异常: {event.text}")
+            if event.kind == "question" and not self.adapter.spec.native_questions:
+                raise RuntimeError("适配器未声明原生问答能力却返回了问题事件")
             seen.append(event.id)
             return event
 
@@ -176,11 +181,17 @@ class Trial:
                 dest = self.path / role / "session"
                 dest.mkdir(parents=True, exist_ok=True)
                 async with asyncio.timeout(30):
-                    usage = await self.adapter.export(sid, self.cwd(role), dest)
-                self.metrics["token_usage"][role] = usage
+                    exported = await self.adapter.export(sid, self.cwd(role), dest)
+                if not isinstance(exported, SessionExport):
+                    raise ValueError("Adapter.export 必须返回 SessionExport")
+                self.metrics["token_usage"][role] = exported.usage
+                self.metrics.setdefault("actual_models", {})[role] = list(exported.models)
             except STAGE_ERRORS as exc:
                 self.state.setdefault("export_errors", {})[role] = str(exc)
                 self.result["export_errors"] = self.state["export_errors"]
+            else:
+                # A resumed worker skips stopped sessions. Save metrics before that checkpoint.
+                write(self.path / "metrics.json", self.metrics)
             self.state["stopped"].append(role)
             self.checkpoint()
         if self.state.get("operation", {}).get("kind") == "create":

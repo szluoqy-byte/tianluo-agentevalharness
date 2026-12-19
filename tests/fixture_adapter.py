@@ -6,13 +6,17 @@ import os
 import uuid
 from pathlib import Path
 
-from ..base import Event
+from ..base import AdapterSpec, Event, SessionExport
 
 
 class Fixture:
     type = "fixture"
     version = "1"
+    runtime_version = "3.2.1"
     instance_id = "local-test"
+    spec = AdapterSpec(
+        hint="test runtime", private_dirs=(".fixture",), secret_env=("FIX_SECRET",)
+    )
 
     @classmethod
     def detect(cls, workspace):
@@ -21,7 +25,7 @@ class Fixture:
     @classmethod
     async def connect(cls, workspace):
         obj = cls()
-        obj.model_config = {}
+        obj.model_config = {"model": "fixture/configured"}
         obj.sessions = {}
         obj.log = workspace / "events"
         obj.instance_id = os.getenv("FIX_ID", cls.instance_id)
@@ -36,6 +40,15 @@ class Fixture:
         self.sessions[sid] = {"role": role, "prompts": []}
         self.record(kind="open", role=role, sid=sid)
         return sid
+
+    async def find_session(self, role, workspace, operation_id):
+        return None  # In-memory fixture has no durable receipts.
+
+    async def restore_submission(self, sid, workspace, operation_id):
+        return False
+
+    def skill_directory(self, workspace, name):
+        return workspace / "skills" / name
 
     async def submit(self, sid, workspace, text, op):
         entry = self.sessions[sid]
@@ -95,7 +108,7 @@ class Fixture:
 
     async def export(self, sid, workspace, dest):
         (dest / "session.json").write_text(json.dumps({"id": sid}))
-        return {"input": 12, "output": 7}
+        return SessionExport(usage={"input": 12, "output": 7}, models=("fixture/observed",))
 
 
 ADAPTER = Fixture
