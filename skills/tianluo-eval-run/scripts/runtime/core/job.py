@@ -96,7 +96,7 @@ async def initialize(args):
             "report_state": "pending",
         },
     )
-    return job
+    return job, adapter
 
 
 async def report(job):
@@ -132,13 +132,18 @@ async def report(job):
     return {"report_state": "generated"}
 
 
-async def worker(job, worker_id):
+async def worker(job, worker_id, adapter=None):
     with writer(job):
         status, config, manifest = inspect_job(job)
         if status["state"] in ("CANCELLED", "FINISHED") and status["report_state"] != "pending":
             return status
         try:
-            adapter = await bind(Path(config["workspace"]), manifest)
+            if adapter is None:
+                adapter = await bind(Path(config["workspace"]), manifest)
+            elif (adapter.type, adapter.instance_id) != (
+                manifest["runtime_type"], manifest["instance_id"]
+            ):
+                raise ValueError("不能确认原运行态实例，已停止恢复")
             tasks = load_tasks(job / "snapshot")
             if [t.task_id for t in tasks] != [t["task_id"] for t in manifest["tasks"]]:
                 raise RuntimeError("计划与快照不符")

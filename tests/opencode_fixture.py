@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+HOST_PROMPT = "TL_HOST_START_TICKET"
+HOST_COMMAND = "python3.11 .opencode/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
 CHECK = 'python3.11 .opencode/skills/grade-sum/scripts/check.py "$PWD/eval-context.json"'
 EXTRACT = 'python3.11 .opencode/skills/grade-notice/scripts/extract.py "$PWD/eval-context.json"'
 NOTICE = (
@@ -91,6 +93,12 @@ def _response(messages):
     tools = [m["content"] for m in messages if m["role"] == "tool"]
     if not isinstance(prompt, str):
         return "OK"
+    if prompt == HOST_PROMPT:
+        if not tools:
+            return "skill", {"name": "tianluo-eval-run"}
+        if len(tools) == 1:
+            return "bash", {"command": HOST_COMMAND, "description": "Start one local test"}
+        return "Started"
     if prompt.startswith("TL_USER"):
         request = json.loads(prompt.splitlines()[-1])
         if request["event"] == "question":
@@ -192,7 +200,7 @@ class ScriptedModel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def local_opencode():
+def local_opencode(*, native=False, embedded=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel))
@@ -208,6 +216,7 @@ def local_opencode():
             "permission": {
                 "bash": {
                     "*": "ask",
+                    HOST_COMMAND: "allow",
                     "python3.11 .opencode/skills/grade-sum/scripts/check.py *": "allow",
                     "python3.11 .opencode/skills/grade-notice/scripts/extract.py *": "allow",
                 }
@@ -244,6 +253,13 @@ def local_opencode():
             "HTTPS_PROXY": "http://127.0.0.1:1",
             "NO_PROXY": "127.0.0.1,localhost",
         }
+        if native:
+            env.pop("OPENCODE_ENABLE_QUESTION_TOOL")
+        if embedded:
+            env.pop("OPENCODE_SERVER_PASSWORD")
+            with patch.dict(os.environ, env, clear=True):
+                yield root, server.requests
+            return
         command = [
             shutil.which("opencode"),
             "serve",
@@ -264,6 +280,8 @@ def local_opencode():
                 process.wait()
 
         stack.callback(cleanup)
+        if native:
+            stack.enter_context(patch.dict(os.environ, env, clear=True))
         stack.enter_context(
             patch.dict(
                 os.environ,

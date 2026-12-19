@@ -3,9 +3,11 @@
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -44,6 +46,22 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
             os.environ["TL_CLAUDE_CODE_BIN"] = str(self.root / "missing")
             with self.assertRaisesRegex(ValueError, "未找到"):
                 await registry.bind(self.root)
+
+    async def test_host_binary_without_path_and_explicit_override(self):
+        cli = self.root / "host CLI"
+        cli.write_text("#!/bin/sh\necho '2.1.353 (Claude Code)'\n")
+        cli.chmod(0o700)
+        with patch.dict(os.environ, {"PATH": "", "HOME": str(self.root)}, clear=True):
+            os.environ["CLAUDE_CODE_EXECPATH"] = str(cli)
+            self.assertFalse(ClaudeCodeAdapter.detect(self.root))
+            os.environ["CLAUDE_CODE_SESSION_ID"] = "host"
+            bound = await registry.bind(self.root)
+            self.assertEqual(bound.binary, str(cli))
+            os.environ["CLAUDE_CODE_EXECPATH"] = "relative/path"
+            with self.assertRaisesRegex(ValueError, "绝对路径"):
+                await registry.bind(self.root)
+            os.environ["TL_CLAUDE_CODE_BIN"] = str(cli)
+            self.assertEqual((await registry.bind(self.root)).instance_id, bound.instance_id)
 
     def test_configuration_precedence_and_binding(self):
         def adapter():
@@ -171,7 +189,10 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         exe = self.root / "local cli"
         exe.write_text(
             "#!" + sys.executable + "\n"
-            "from pathlib import Path\nimport time\n"
+            "from pathlib import Path\nimport os, time\n"
+            "assert 'CLAUDE_CODE_MESSAGING_TOKEN' not in os.environ\n"
+            "assert 'CLAUDE_CODE_SESSION_ID' not in os.environ\n"
+            "assert os.environ['ANTHROPIC_API_KEY'] == 'test-only'\n"
             "with Path('requests').open('a') as f: f.write('one')\n"
             "time.sleep(12)\n"
         )
@@ -180,7 +201,14 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         sid = await first.create_session("target", self.work, "create")
         self.assertEqual(await first.find_session("target", self.work, "create"), sid)
         self.assertIsNone(await first.find_session("user", self.work, "create"))
-        await first.submit(sid, self.work, "private", "initial")
+        host = {
+            "CLAUDE_CODE_SESSION_ID": "controller",
+            "CLAUDE_CODE_MESSAGING_TOKEN": "host-only",
+            "ANTHROPIC_API_KEY": "test-only",
+        }
+        with patch.dict(os.environ, host):
+            await first.submit(sid, self.work, "private", "initial")
+            self.assertEqual(os.environ["CLAUDE_CODE_SESSION_ID"], "controller")
         try:
             async with asyncio.timeout(4):
                 while not (self.work / "requests").is_file():
@@ -203,13 +231,14 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(os.getenv("TL_CLAUDE_INTEGRATION") == "1", "requires Claude Code CLI")
 class ClaudeIntegration(unittest.TestCase):
     def test_offline_ticket(self):
-        from claude_fixture import local_anthropic
+        from claude_fixture import HOST_PROMPT, RUN_COMMAND, local_anthropic
 
+        # A custom path may select the test host but is never passed on to Run.
+        host = os.getenv("TL_CLAUDE_CODE_BIN") or "claude"
         with local_anthropic() as (root, server):
             work = root / "project with spaces"
             work.mkdir()
-            env = dict(os.environ)
-            env.setdefault("TL_CLAUDE_CODE_BIN", "claude")
+            shutil.copytree(ROOT / "examples/ticket", work / "ticket")
             subprocess.run(
                 [
                     sys.executable,
@@ -219,33 +248,48 @@ class ClaudeIntegration(unittest.TestCase):
                     str(work),
                 ],
                 cwd=work,
-                env=env,
                 capture_output=True,
                 check=True,
                 timeout=10,
             )
-            installed = work / ".claude/skills/tianluo-eval-run/scripts/run.py"
+            self.assertFalse(any(name.startswith("TL_") for name in os.environ))
             args = [
-                sys.executable,
-                "-B",
-                str(installed),
-                "start",
-                "--foreground",
-                "--workspace",
-                str(work),
-                "--tasks",
-                str(ROOT / "examples/ticket"),
-                "--target-concurrency",
-                "1",
-                "--judge-concurrency",
-                "1",
+                host,
+                "-p",
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--permission-mode",
+                "dontAsk",
+                "--allowedTools",
+                f"Bash({RUN_COMMAND})",
             ]
             proc = subprocess.run(
-                args, cwd=work, env=env, text=True, capture_output=True, timeout=60, check=False
+                args, cwd=work, input=HOST_PROMPT, text=True, capture_output=True, timeout=60
             )
             self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-            status = json.loads(proc.stdout)
-            job = Path(status["job_dir"])
+            host_log = root / "control.jsonl"
+            host_log.write_text(proc.stdout)
+            rows = list(map(json.loads, proc.stdout.splitlines()))
+            (controller,) = [r["session_id"] for r in rows if r.get("subtype") == "init"]
+            skill = work / ".claude/skills/tianluo-eval-run"
+            self.assertTrue(loaded(host_log, controller, skill.name, skill))
+            (receipt,) = [
+                r["tool_use_result"]["stdout"]
+                for r in rows
+                if "stdout" in (r.get("tool_use_result") or {})
+            ]
+            job = Path(json.loads(receipt)["job_dir"])
+            self.assertEqual(job.parent, work / "jobs")
+            # The host has exited. The detached worker must own all three role sessions.
+            deadline = time.monotonic() + 60
+            while True:
+                status = json.loads((job / "status.json").read_text())
+                if status["report_state"] != "pending":
+                    break
+                if status["state"] == "RECOVERY_REQUIRED" or time.monotonic() >= deadline:
+                    self.fail(str(status))
+                time.sleep(0.1)
             trial = job / "trials/ticket-001/trial-001"
 
             def read(path):
@@ -288,6 +332,7 @@ class ClaudeIntegration(unittest.TestCase):
                     elif role == "user":
                         self.assertFalse(init["tools"])
             self.assertEqual(len(ids), 3)
+            self.assertNotIn(controller, ids)
             self.assertEqual(status["report_state"], "generated")
             self.assertEqual(json.loads((job / "reports/summary.json").read_text())["passed"], 1)
             self.assertTrue(

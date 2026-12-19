@@ -24,9 +24,10 @@ ADAPTER = ExampleAdapter
 ```
 
 - `type` 是唯一运行态标识，`version` 是适配器版本。加载失败、重名、缺少方法、同步与异步声明不符或参数无法按约定调用时，注册器在连接前报错。
-- `detect(workspace)` 只检查本地上下文。新 Job 必须恰好匹配一个适配器。未匹配时展示各自的 `hint`，提示里只写变量名和文档位置。
+- `detect(workspace)` 只检查本地上下文。新 Job 必须恰好匹配一个适配器。未匹配时展示各自的 `hint`，优先提示如何在宿主内调用。
 - `connect(workspace)` 校验平台并返回本类实例，提供稳定的 `instance_id`、平台版本 `runtime_version` 和可公开的 `model_config`。配置模型未知时使用 `{"model": None}`。不要复制整份配置或凭证。后台接管按原 Job 的 `runtime_type` 重新连接并比对 `instance_id`。
 - `private_dirs` 声明交付物中应跳过的目录名，`secret_env` 声明准备和清理脚本不能继承的变量名。两者使用元组，框架对所有已安装适配器取并集。
+- 可选的 `worker_context()` 返回后台进程需要额外继承的环境变量字典和文件描述符元组。启动器在原宿主进程树中完成识别，仅将这些信息传给后台进程，不写入 Job。前台直接使用已绑定的实例。
 
 ## 会话与证据
 

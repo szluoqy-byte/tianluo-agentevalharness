@@ -35,7 +35,7 @@ class Runtime(unittest.TestCase):
         self.cli = self.run / "scripts/run.py"
         self.tasks = self.root / "dataset"
         self.env = dict(os.environ)
-        for name in ("TL_OPENCODE_URL", "TL_CLAUDE_CODE_BIN", "CLAUDECODE",
+        for name in ("TL_OPENCODE_URL", "OPENCODE", "OPENCODE_PID", "TL_CLAUDE_CODE_BIN", "CLAUDECODE",
                      "CLAUDE_CODE_SESSION_ID", "FIX_ID", "FIX_CASE"):
             self.env.pop(name, None)
         shutil.copytree(ROOT / "examples/single", self.tasks)

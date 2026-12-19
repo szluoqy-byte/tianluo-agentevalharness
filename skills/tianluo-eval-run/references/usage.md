@@ -2,16 +2,15 @@
 
 ## 新建评测
 
-一个 Job 使用同一运行态。使用 [OpenCode](opencode.md) 时绑定本机服务，使用 [Claude Code](claude-code.md) 时由本机 CLI 启动会话。两者共用以下命令。
+一个 Job 使用同一运行态。在当前 [OpenCode](opencode.md) 或 [Claude Code](claude-code.md) 会话内调用，Run 自动识别宿主。只需指定数据集，工作空间默认取当前目录。普通终端缺少宿主上下文时，可用对应平台文档中的手动连接方式。
 
 在调用工作区执行。`RUN` 为本 Skill 内 `scripts/run.py` 绝对路径，`DATASET` 为数据集根目录或其 `tasks/` 子目录。
 
 ```sh
-python3.11 "$RUN" start --workspace "$PWD" --tasks "$DATASET" \
-  --target-concurrency 10 --judge-concurrency 5 --repeat 1
+python3.11 "$RUN" start --tasks "$DATASET"
 ```
 
-上述值均为默认值。可在命令行用 `--target-timeout`、`--judge-timeout` 指定秒数，覆盖各 Task 的阶段时限。添加 `--foreground` 可等到评测和报告处理结束。省略时后台进程独立运行，OpenCode 服务须保持在线，Claude Code 需保留原 CLI、配置和会话目录。标识不一致、无运行态、歧义、无效资产均报错。
+默认执行并发为 10，评分并发为 5，每条任务执行 1 次。可用 `--target-timeout`、`--judge-timeout` 指定秒数，覆盖各 Task 的阶段时限。添加 `--foreground` 可等到评测和报告处理结束。省略时后台进程独立运行。复用已有 OpenCode 服务时须保持其在线，Run 托管的临时服务随后台进程退出。Claude Code 需保留原 CLI、配置和会话目录。标识不一致、无运行态、歧义、无效资产均报错。
 
 每条 Task 需要 `task.toml`、`instruction.md` 和 `tests/eval-skill/SKILL.md`，也可以用 `[tianluo].eval_skill` 指向同一数据集内的其他 Skill。引用相对 Task 目录。启动固定快照，后续修改原文件不影响该次运行。所有本地文件及运行态记录按可信内容处理。使用独立测试账号和可清理的环境，不要在资产中包含凭据。
 

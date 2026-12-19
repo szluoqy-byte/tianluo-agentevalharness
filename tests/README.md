@@ -16,6 +16,17 @@
 | NFR-01 至 04 | [资产](test_assets.py)、[运行](test_runtime.py)、[平台集成](test_opencode.py) | 标准库、自包含、独立会话、快照和模拟 Adapter。仅针对可信任务 |
 | NFR-05 至 07 | [分析](test_analysis.py)、[断点](test_recovery.py)、[运行](test_runtime.py) | 进度、日志、阶段耗时、结果一致性与恢复。无法确认旧会话时应暂停 |
 
+## 宿主自动识别
+
+以下命令从仓库根目录执行。测试开关仅用于启动本地集成测试。两种平台的控制会话都先加载 Run Skill，再从 Bash 执行已安装的 `run.py start --tasks ticket`，不向运行器指定平台、服务地址或 CLI 路径。使用临时目录和本机固定响应。
+
+```sh
+TL_OPENCODE_INTEGRATION=1 python3.11 -B -m unittest discover -s tests -p test_opencode.py -k NativeOpenCode
+TL_CLAUDE_INTEGRATION=1 python3.11 -B -m unittest discover -s tests -p test_claude_code.py -k ClaudeIntegration
+```
+
+OpenCode 分别覆盖无监听宿主和已监听的本机服务。前者检查临时服务接管后台作业，后者检查原服务复用。macOS 已实测。Linux 的监听归属解析使用模拟数据测试。仅验证进程身份和生命周期可运行 `python3.11 -B -m unittest discover -s tests -p test_opencode_host.py`。
+
 ## Claude Code 离线验证
 
 `python3.11 -B -m unittest discover -s tests -p test_claude_code.py` 默认只运行协议和进程检查。设置 `TL_CLAUDE_INTEGRATION=1` 后额外执行一条工单。默认使用 PATH 上的 `claude`，也可设置 `TL_CLAUDE_CODE_BIN` 指向本机 CLI。完整命令见[离线试跑](../README.md#离线试跑)。

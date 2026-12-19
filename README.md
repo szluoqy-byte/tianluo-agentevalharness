@@ -19,7 +19,7 @@
 **Claude Code** 使用本机 CLI 和临时模拟接口，安装并执行一条多轮工单，检查会话、交付、评分 Skill 和自动报告。测试结束后删除临时项目。需要 `claude` 在 PATH 中，也可把下方的 `claude` 替换为绝对路径。
 
 ```sh
-TL_CLAUDE_CODE_BIN=claude TL_CLAUDE_INTEGRATION=1 \
+TL_CLAUDE_INTEGRATION=1 \
 python3.11 -B -m unittest discover -s tests -p test_claude_code.py
 ```
 
@@ -144,7 +144,16 @@ for item in json.load(sys.stdin):
 
 ## 连接模型并运行
 
-**以下启动命令会调用真实模型，可能计费。** 在目标项目根目录按当前平台选择一组环境变量，再执行下方通用命令。若同时检测到两个运行态，Run 会停止并报告歧义。
+**直接在已安装 Skill 的 OpenCode 或 Claude Code 会话中提出请求即可。** 例如「用 tianluo-eval-run 跑一次 demo-eval，完成后给我报告」。Run 从当前会话识别平台，无需指定运行态、配置天罗环境变量或填写服务地址。评测会调用平台已有的模型，可能计费。
+
+- [OpenCode](skills/tianluo-eval-run/references/opencode.md) 优先复用宿主的本机监听服务。宿主没有监听时，Run 使用同一程序及其配置启动该 Job 专用的临时回环服务，自动生成密码，随后台进程退出而关闭。
+- [Claude Code](skills/tianluo-eval-run/references/claude-code.md) 使用当前宿主提供的 CLI 路径，缺失时从 PATH 查找。三个角色使用独立会话。
+
+同时匹配多个平台或无法核实连接时，Run 会停止。不要自行设置宿主进程标识。实际使用的模型以各角色的会话记录为准。
+
+### 可选的普通终端启动方式
+
+如果在两个平台之外直接运行 Python 脚本，普通终端没有宿主上下文。此时可按平台选择以下一组环境变量，再运行通用命令。
 
 **Claude Code** 使用[已认证的本机 CLI](skills/tianluo-eval-run/references/claude-code.md)。在普通终端中设置可执行文件名或绝对路径。在 Claude Code 内调用时可自动识别。默认沿用该 CLI 的模型，支持用 `TL_CLAUDE_CODE_MODEL` 指定模型。多轮任务使用文本追问，禁用原生 `AskUserQuestion` 和子代理。请提前为可信任务配置必要的读写、Skill 和脚本权限。
 
@@ -171,7 +180,7 @@ python3.11 "$RUN" start --workspace "$PWD" --tasks "$DATASET" --foreground \
   --repeat 1 --target-concurrency 1 --judge-concurrency 1
 ```
 
-去掉 `--foreground` 可后台运行。两种方式都会返回 `job_dir`，请保存这个路径。OpenCode 后台任务需要保持原服务在线。Claude Code 直接使用本机进程，恢复时需保留 CLI、配置和会话目录。
+去掉 `--foreground` 可后台运行。两种方式都会返回 `job_dir`，请保存这个路径。手动指定的 OpenCode 服务需要保持在线。Claude Code 直接使用本机进程，恢复时需保留 CLI、配置和会话目录。
 
 ## 查询和分析
 

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -105,6 +106,63 @@ class OpenCodeProtocol(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await adapter.respond("ses_1", Path("/other"), Event("permission", "per_1"), [], "op")
         adapter._post.assert_not_called()
+
+
+@unittest.skipUnless(
+    os.getenv("TL_OPENCODE_INTEGRATION") == "1" and shutil.which("opencode"),
+    "requires OpenCode CLI with local scripted responses",
+)
+class NativeOpenCode(unittest.TestCase):
+    def test_embedded_host(self):
+        self.run_from_skill(embedded=True)
+
+    def test_listening_host(self):
+        self.run_from_skill(embedded=False)
+
+    def run_from_skill(self, embedded):
+        from opencode_fixture import HOST_PROMPT, local_opencode
+
+        with local_opencode(native=True, embedded=embedded) as (root, requests):
+            work = root / "host project"
+            work.mkdir()
+            subprocess.run(
+                [sys.executable, str(ROOT / "examples/install_opencode.py"), "--project", str(work)],
+                check=True, capture_output=True, timeout=10,
+            )
+            shutil.copytree(ROOT / "examples/ticket", work / "ticket")
+            args = ["opencode", "run", "--pure", "--format", "json"]
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TL_")}
+            if not embedded:
+                args.extend(["--attach", os.environ["TL_OPENCODE_URL"], "--dir", str(work)])
+            proc = subprocess.run(
+                [*args, HOST_PROMPT], cwd=work, env=env, text=True, capture_output=True, timeout=40
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            events = [json.loads(row) for row in proc.stdout.splitlines() if row.startswith("{")]
+            calls = [event["part"] for event in events if event["type"] == "tool_use"]
+            self.assertEqual([call["tool"] for call in calls], ["skill", "bash"], proc.stdout[:900])
+            skill = work / ".opencode/skills/tianluo-eval-run"
+            self.assertTrue(_loaded([{"parts": calls}], skill.name, skill))
+            output = calls[1]["state"].get("output", "")
+            self.assertIn("job_dir", output, output[:600])
+            job = Path(json.loads(output)["job_dir"])
+            self.assertEqual(job.parent, work / "jobs")
+            manifest = json.loads((job / "manifest.json").read_text())
+            self.assertEqual(manifest["runtime_type"], "opencode")
+            self.assertEqual(manifest["model_config"].get("transport") == "managed", embedded)
+            deadline = time.monotonic() + 45
+            while True:
+                status = json.loads((job / "status.json").read_text())
+                if status["report_state"] != "pending":
+                    break
+                if status["state"] == "RECOVERY_REQUIRED" or time.monotonic() > deadline:
+                    self.fail(str(status))
+                time.sleep(0.1)
+            self.assertEqual(status["report_state"], "generated")
+            summary = json.loads((job / "reports/summary.json").read_text())
+            self.assertEqual(summary["passed"], 1, summary["trials"][0].get("error"))
+            self.assertEqual(set(summary["actual_models"]), {"target", "user", "judge"})
+            self.assertTrue(requests)
 
 
 @unittest.skipUnless(

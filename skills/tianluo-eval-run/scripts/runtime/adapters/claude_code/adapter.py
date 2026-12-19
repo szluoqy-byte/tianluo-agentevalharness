@@ -16,6 +16,20 @@ from ..base import AdapterSpec
 from .protocol import loaded, result_event, session_export
 
 BIN = "TL_CLAUDE_CODE_BIN"
+HOST_BIN = "CLAUDE_CODE_EXECPATH"
+HOST_IPC = ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN")
+
+
+def _in_claude():
+    return os.getenv("CLAUDECODE") == "1" or bool(os.getenv("CLAUDE_CODE_SESSION_ID", "").strip())
+
+
+def _role_env():
+    # Keep the CLI configuration and authentication, not the controller's private channels.
+    env = os.environ.copy()
+    for key in (*HOST_IPC, "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_CODE_CHILD_NOTES_DIR"):
+        env.pop(key, None)
+    return env
 
 
 def _settings_model(home):
@@ -55,11 +69,11 @@ def _session(workspace, sid=None):
 
 class ClaudeCodeAdapter:
     type = "claude_code"
-    version = "0.2.0"
+    version = "0.3.0"
     spec = AdapterSpec(
-        hint=f"{BIN}（参见 references/claude-code.md）",
+        hint="在 Claude Code 会话中调用 Run，参见 references/claude-code.md",
         private_dirs=(".claude",),
-        secret_env=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"),
+        secret_env=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", *HOST_IPC),
     )
 
     def __init__(self, binary, version):
@@ -79,15 +93,19 @@ class ClaudeCodeAdapter:
 
     @classmethod
     def detect(cls, workspace):
-        return bool(
-            os.getenv(BIN) or os.getenv("CLAUDECODE") == "1" or os.getenv("CLAUDE_CODE_SESSION_ID")
-        )
+        return bool(os.getenv(BIN)) or _in_claude()
 
     @classmethod
     async def connect(cls, workspace):
-        binary = shutil.which(os.getenv(BIN) or "claude")
+        # Bash tools can see a different PATH from the CLI that launched them.
+        command = os.getenv(BIN)
+        if not command and _in_claude():
+            command = os.getenv(HOST_BIN)
+            if command and not Path(command).is_absolute():
+                raise ValueError(f"Claude Code 宿主提供的 {HOST_BIN} 必须是绝对路径")
+        binary = shutil.which(command or "claude")
         if not binary:
-            raise ValueError(f"未找到 Claude Code CLI，请检查 {BIN} 或 PATH")
+            raise ValueError("未找到 Claude Code CLI，请检查宿主可执行文件或 PATH")
         binary = str(Path(binary).resolve())
         try:
             check = await asyncio.to_thread(
@@ -180,6 +198,7 @@ class ClaudeCodeAdapter:
                     *command,
                 ],
                 cwd=workspace,
+                env=_role_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

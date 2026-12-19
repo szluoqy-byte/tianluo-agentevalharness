@@ -8,9 +8,13 @@
 2. 在项目内安装技能时，将完整的 `tianluo-eval-run` 放在 `.claude/skills/` 下。自动报告需要同级的 `tianluo-eval-analysis`。从项目打开新会话，可用 `/tianluo-eval-run` 调用。参见 [Claude Code Skills](https://code.claude.com/docs/en/skills)。
 3. 只运行可信项目和任务。非交互模式仍可能加载已配置的规则、Hooks 和 MCP 服务。核对权限、模型和工作目录后再开始。模拟用户没有工具权限，天罗不会为其他角色自动批准操作。
 
-## 选择运行态
+## 在 Claude Code 会话内直接运行
 
-在 Claude Code 的命令环境里，Run 会识别 `CLAUDECODE=1` 或 `CLAUDE_CODE_SESSION_ID`。在普通终端里，设置 `TL_CLAUDE_CODE_BIN` 为可执行文件名或绝对路径。仅在 PATH 上安装 CLI 不会自动启动评测。若同时检测到 `TL_OPENCODE_URL`，新 Job 会拒绝启动，避免误用另一个模型。
+用自然语言请求 Run 运行指定的数据集即可。Bash 工具会继承宿主上下文。Run 识别 `CLAUDECODE=1` 或 `CLAUDE_CODE_SESSION_ID`，优先使用宿主提供的 `CLAUDE_CODE_EXECPATH` 绝对路径，缺失时查找 PATH 上的 `claude`。角色子进程沿用模型与认证环境，移除控制会话的 ID 和私有通信通道。两个运行态同时匹配时会停止。
+
+## 可选的普通终端入口
+
+从宿主外部运行时，可以设置 `TL_CLAUDE_CODE_BIN` 为可执行文件名或绝对路径。该显式指定优先于自动查找。仅在 PATH 上安装 CLI 不会触发自动选择。
 
 以下示例从目标项目运行。把 `DATASET` 换成要评测的数据集路径。建议先用 Review 确认任务数量。`start` 可能产生模型费用，`--repeat 1` 会让数据集里的每条任务各执行一次。
 

@@ -12,6 +12,8 @@ import time
 import uuid
 from pathlib import Path
 
+from runtime.adapters.base import WorkerContext
+from runtime.adapters.registry import bind
 from runtime.core.job import initialize, inspect_job, worker
 from runtime.core.store import now, read, write, writer
 
@@ -53,10 +55,12 @@ def parse():
     return parser.parse_args()
 
 
-def launch(job, foreground):
+def launch(job, foreground, adapter):
     identity = uuid.uuid4().hex
     if foreground:
-        return asyncio.run(worker(job, identity))
+        return asyncio.run(worker(job, identity, adapter))
+    # Resolve the host while still in its process tree. The worker can outlive this shell.
+    env, fds = adapter.worker_context() if isinstance(adapter, WorkerContext) else ({}, ())
     with (job / "worker.log").open("a") as log:
         child = subprocess.Popen(
             [
@@ -71,6 +75,8 @@ def launch(job, foreground):
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
+            env={**os.environ, **env},
+            pass_fds=fds,
             start_new_session=True,
             close_fds=True,
         )
@@ -87,11 +93,11 @@ def launch(job, foreground):
 
 def main(args):
     if args.command in ("start", "rejudge"):
-        job = asyncio.run(initialize(args))
-        status = launch(job, args.foreground)
+        job, adapter = asyncio.run(initialize(args))
+        status = launch(job, args.foreground, adapter)
     else:
         job = args.job.resolve(strict=True)
-        status, _, _ = inspect_job(job)
+        status, config, manifest = inspect_job(job)
         final = status["state"] in ("FINISHED", "CANCELLED")
         if args.command == "_worker":
             status = asyncio.run(worker(job, args.id))
@@ -101,7 +107,8 @@ def main(args):
         elif args.command == "resume" and (not final or status["report_state"] == "pending"):
             with writer(job):
                 pass  # Fast preflight. The child acquires its own lifetime lock.
-            status = launch(job, args.foreground)
+            adapter = asyncio.run(bind(Path(config["workspace"]), manifest))
+            status = launch(job, args.foreground, adapter)
         elif args.command == "status" and not final:
             try:
                 with writer(job):

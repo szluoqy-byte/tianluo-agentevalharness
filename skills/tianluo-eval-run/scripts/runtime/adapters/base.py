@@ -2,7 +2,14 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar, Protocol
+from typing import ClassVar, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class WorkerContext(Protocol):
+    """Optional private handoff to the detached worker. Never serialized into the Job."""
+
+    def worker_context(self) -> tuple[dict[str, str], tuple[int, ...]]: ...
 
 
 @dataclass(frozen=True)

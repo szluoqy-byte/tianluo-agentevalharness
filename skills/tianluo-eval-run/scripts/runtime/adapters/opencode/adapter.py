@@ -14,6 +14,11 @@ from urllib.parse import urlencode, urlsplit
 
 from ...core.store import write
 from ..base import AdapterSpec, Event, SessionExport
+from . import host, managed
+
+URL = "TL_OPENCODE_URL"
+PASSWORD = "OPENCODE_SERVER_PASSWORD"
+MANAGED = "_TIANLUO_OPENCODE_PARENT_BINARY"
 
 
 class TransientReadError(RuntimeError):
@@ -68,15 +73,15 @@ def _loaded(messages: list[dict], name: str, expected: Path) -> bool:
 
 class OpenCodeAdapter:
     type = "opencode"
-    version = "0.3.0"
+    version = "0.4.0"
     spec = AdapterSpec(
-        hint="检查 TL_OPENCODE_URL，参见 references/opencode.md",
+        hint="在 OpenCode 会话中调用 Run，参见 references/opencode.md",
         private_dirs=(".opencode",),
-        secret_env=("OPENCODE_SERVER_PASSWORD", "OPENCODE_CONFIG_CONTENT"),
+        secret_env=(PASSWORD, "OPENCODE_CONFIG_CONTENT", MANAGED),
         native_questions=True,
     )
 
-    def __init__(self, endpoint: str):
+    def __init__(self, endpoint: str, password: str | None = None):
         url = urlsplit(endpoint)
         if (
             url.scheme not in {"http", "https"}
@@ -91,8 +96,10 @@ class OpenCodeAdapter:
                 "TL_OPENCODE_URL 必须指向本机 OpenCode 服务，例如 http://127.0.0.1:4096"
             )
         self._url = url
+        self._guard = None
+        self._worker_env = {URL: endpoint}
         self._headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if password := os.environ.get("OPENCODE_SERVER_PASSWORD"):
+        if password := password or os.environ.get(PASSWORD):
             user = os.getenv("OPENCODE_SERVER_USERNAME", "opencode")
             token = base64.b64encode(f"{user}:{password}".encode()).decode()
             self._headers["Authorization"] = f"Basic {token}"
@@ -101,24 +108,53 @@ class OpenCodeAdapter:
 
     @classmethod
     def detect(cls, workspace: Path) -> bool:
-        return bool(os.environ.get("TL_OPENCODE_URL"))
+        return bool(os.getenv(URL)) or host.detected()
+
+    def worker_context(self):
+        fds = (self._guard.stdin.fileno(),) if self._guard else ()
+        return self._worker_env, fds
 
     @classmethod
     async def connect(cls, workspace: Path) -> "OpenCodeAdapter":
-        adapter = cls(os.getenv("TL_OPENCODE_URL", ""))
-        health = await adapter._get("/global/health", workspace)
+        endpoint = os.getenv(URL)
+        binary = os.getenv(MANAGED) if endpoint else None
+        if not endpoint:
+            program, endpoint = await asyncio.to_thread(host.resolve_host)
+            if not endpoint:
+                binary = program
+        if endpoint:
+            adapter = cls(endpoint)
+        else:
+            endpoint, password, guard = await asyncio.to_thread(managed.start, binary, workspace)
+            adapter = cls(endpoint, password)
+            adapter._guard = guard
+            adapter._worker_env.update({PASSWORD: password, MANAGED: binary})
+        try:
+            await adapter._validate(workspace, binary)
+        except BaseException:
+            if adapter._guard:
+                adapter._guard.stdin.close()
+            raise
+        return adapter
+
+    async def _validate(self, workspace, binary):
+        health = await self._get("/global/health", workspace)
         if not health.get("healthy") or not str(health.get("version")).startswith("1."):
             raise RuntimeError("需要健康的 OpenCode v1 服务")
-        paths = await adapter._get("/path", workspace)
+        paths = await self._get("/path", workspace)
         if Path(paths["directory"]).resolve() != workspace.resolve():
             raise RuntimeError("OpenCode 的工作目录与调用方不一致")
-        # Reconnect to the same logical endpoint and server state directory after a restart.
-        identity = [adapter._url.netloc, paths["home"], paths["state"], paths["config"]]
-        adapter.instance_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-        config = await adapter._get("/config", workspace)
-        adapter.runtime_version = health["version"]
-        adapter.model_config = {"opencode_version": health["version"], "model": config.get("model")}
-        return adapter
+        config = await self._get("/config", workspace)
+        self.runtime_version = health["version"]
+        self.model_config = {"opencode_version": health["version"], "model": config.get("model")}
+        # Temporary ports can change across recovery. Bind those Jobs to the same
+        # executable, configuration and session store. Preserve legacy endpoint IDs.
+        origin = self._url.netloc
+        if binary:
+            self.model_config["transport"] = "managed"
+            origin = [binary, self.runtime_version, config.get("model"), paths.get("data")]
+        identity = [origin, paths["home"], paths["state"], paths["config"]]
+        self.instance_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
     def _request(self, path: str, directory: Path, data: dict | None):
         # Direct loopback request. No environment proxy, redirect or credentials in diagnostics.

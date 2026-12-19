@@ -12,6 +12,9 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+RUN_COMMAND = "python3.11 -B .claude/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
+HOST_PROMPT = "请用天罗 Run 技能评测 ticket 目录。"
+
 
 def _blocks(content):
     if isinstance(content, str):
@@ -56,6 +59,13 @@ def _reply(request):
         return _tool(
             "Write", file_path=str(cwd / name), content=json.dumps(data, ensure_ascii=False)
         )
+
+    if any(HOST_PROMPT in p for p in prompts):
+        if not calls:
+            return _tool("Skill", skill="tianluo-eval-run")
+        if calls == ["Skill"]:
+            return _tool("Bash", command=RUN_COMMAND)
+        return _text("已提交。")
 
     question = "请提供负责人和优先级。"
     user = next((p for p in reversed(prompts) if "TL_USER\n" in p), None)
@@ -159,11 +169,7 @@ def local_anthropic():
             "permissions": {"allow": ["Read", "Skill", "Write", "Edit"]},
         }
         (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-        env = {
-            key: os.environ[key]
-            for key in ("PATH", "TL_CLAUDE_CODE_BIN", "TL_CLAUDE_INTEGRATION")
-            if key in os.environ
-        }
+        env = {"PATH": os.environ["PATH"]}
         env.update(
             HOME=str(home),
             CLAUDE_CONFIG_DIR=str(config),

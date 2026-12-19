@@ -5,7 +5,7 @@ from functools import cache
 from importlib import import_module
 from pathlib import Path
 
-from .base import Adapter, AdapterSpec, NativeQuestions
+from .base import Adapter, AdapterSpec, NativeQuestions, WorkerContext
 
 
 def _check_methods(driver, protocol):
@@ -45,6 +45,8 @@ def _validate(driver, name):
     _check_methods(driver, Adapter)
     if spec.native_questions:
         _check_methods(driver, NativeQuestions)
+    if hasattr(driver, "worker_context"):
+        _check_methods(driver, WorkerContext)
 
 
 def discover() -> dict[str, type[Adapter]]:
