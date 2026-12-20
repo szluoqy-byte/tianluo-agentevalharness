@@ -1,8 +1,17 @@
 """Runtime-independent event and session API. Each operation belongs to one Job."""
 
+import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, Protocol, runtime_checkable
+
+
+def host_path(value: str) -> Path:
+    """Accept drive paths reported by a Git Bash or Cygwin host on native Windows."""
+    if os.name == "nt" and (match := re.fullmatch(r"/(?:cygdrive/)?([A-Za-z])/(.*)", value)):
+        value = f"{match[1]}:/{match[2]}"
+    return Path(value)
 
 
 @runtime_checkable
@@ -29,7 +38,7 @@ class AdapterSpec:
         for field_name in ("private_dirs", "secret_env"):
             names = getattr(self, field_name)
             if not isinstance(names, tuple) or any(
-                not isinstance(name, str) or not name.strip() or "/" in name or "\0" in name
+                not isinstance(name, str) or not name.strip() or any(c in name for c in "/\\\0")
                 for name in names
             ):
                 raise ValueError(f"{field_name} 必须是由非空名称组成的元组")

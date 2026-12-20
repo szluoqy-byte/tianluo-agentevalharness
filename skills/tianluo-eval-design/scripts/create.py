@@ -3,12 +3,28 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "task-template"
 FIELDS = {"task_id", "instruction", "rubric", "user", "max_user_replies"}
+
+
+def portable_name(name) -> bool:
+    """Use the same portable filename rules in each standalone skill."""
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name.isprintable()
+        and not name.endswith((" ", "."))
+        and not re.search(r'[\\/:*?"<>|]', name)
+        and not re.fullmatch(
+            r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
+            name.partition(".")[0].rstrip(" ").upper(),
+        )
+    )
 
 
 def validate(cases: list) -> None:
@@ -25,11 +41,11 @@ def validate(cases: list) -> None:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"第 {index} 条任务缺少非空字符串 {key}")
         name = case["task_id"]
-        if name in (".", "..") or "/" in name or "\\" in name or not name.isprintable():
+        if not portable_name(name):
             raise ValueError(f"非法任务目录名 {name!r}")
-        if name in seen:
-            raise ValueError(f"Task ID 重复: {name}")
-        seen.add(name)
+        if name.casefold() in seen:
+            raise ValueError(f"Task ID 重复（忽略大小写）: {name}")
+        seen.add(name.casefold())
         if "max_user_replies" in case:
             value = case["max_user_replies"]
             if "user" not in case or type(value) is not int or value < 1:
@@ -38,24 +54,24 @@ def validate(cases: list) -> None:
 
 def create(cases: list, output: Path) -> None:
     validate(cases)
-    base = (TEMPLATE / "task.toml").read_text(encoding="utf-8")
-    template = (TEMPLATE / "tests/eval-skill/SKILL.md.in").read_text(encoding="utf-8")
+    base = (TEMPLATE / "task.toml").read_text(encoding="utf-8-sig")
+    template = (TEMPLATE / "tests/eval-skill/SKILL.md.in").read_text(encoding="utf-8-sig")
     output.mkdir(parents=True)  # Never add files to an existing dataset.
     try:
         for case in cases:
             task = output / "tasks" / case["task_id"]
             skill = task / "tests" / "eval-skill"
             skill.mkdir(parents=True)
-            (task / "instruction.md").write_text(case["instruction"], encoding="utf-8")
+            (task / "instruction.md").write_text(case["instruction"], encoding="utf-8", newline="\n")
             config = base
             if "user" in case:
-                (task / "user.md").write_text(case["user"], encoding="utf-8")
+                (task / "user.md").write_text(case["user"], encoding="utf-8", newline="\n")
                 config += f"\n[tianluo]\nmax_user_replies = {case.get('max_user_replies', 5)}\n"
-            (task / "task.toml").write_text(config, encoding="utf-8")
+            (task / "task.toml").write_text(config, encoding="utf-8", newline="\n")
             suffix = hashlib.sha256(case["task_id"].encode("utf-8")).hexdigest()[:12]
             content = template.replace("{{eval_name}}", f"grade-{suffix}")
             (skill / "SKILL.md").write_text(
-                content.replace("{{rubric}}", case["rubric"]), encoding="utf-8"
+                content.replace("{{rubric}}", case["rubric"]), encoding="utf-8", newline="\n"
             )
     except BaseException:
         shutil.rmtree(output, ignore_errors=True)
@@ -63,11 +79,15 @@ def create(cases: list, output: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="从标准输入的 JSON 数组生成新评测集")
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    parser = argparse.ArgumentParser(description="从 JSON 数组生成新评测集")
+    parser.add_argument("--input", type=Path, help="读取 JSON 文件，省略时使用标准输入")
     parser.add_argument("--out", required=True, type=Path, help="尚不存在的数据集目录")
     args = parser.parse_args()
     try:
-        cases = json.load(sys.stdin)
+        # The JSON decoder recognizes Unicode BOMs, including PowerShell 5.1's UTF-16LE.
+        cases = json.loads(args.input.read_bytes()) if args.input else json.load(sys.stdin.buffer)
         create(cases, args.out)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

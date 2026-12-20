@@ -1,10 +1,12 @@
 """Single-writer persistence and local evidence handling."""
 
-import fcntl
+import errno
 import json
 import os
 import shutil
+import stat
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,16 +32,41 @@ def _object(items):
 
 
 def decode(text: str) -> dict:
-    value = json.loads(text, parse_constant=_invalid, object_pairs_hook=_object)
+    value = json.loads(text.removeprefix("\ufeff"), parse_constant=_invalid, object_pairs_hook=_object)
     if isinstance(value, dict):
         return value
     raise ValueError("期望 JSON 对象")
 
 
+def is_link(path: Path) -> bool:
+    """Include Windows junctions, also on Python 3.11 without Path.is_junction()."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    # Only name-surrogate reparse tags redirect paths. Cloud files can have other tags.
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
+
+
 def read(path: Path) -> dict:
-    if path.is_symlink() or not path.is_file():
+    if is_link(path) or not path.is_file():
         raise ValueError(f"找不到普通文件 {path}")
-    return decode(path.read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    # Windows PowerShell 5.1 Out-File defaults to UTF-16LE with BOM.
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    return decode(raw.decode(encoding))
+
+
+def replace(source, destination):
+    # Windows may briefly deny rename while status readers or antivirus have the file open.
+    for delay in (0.01, 0.03, 0.08, 0.16, None):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            if os.name != "nt" or delay is None:
+                raise
+            time.sleep(delay)
 
 
 def write(path: Path, value: dict):
@@ -47,49 +74,65 @@ def write(path: Path, value: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, path)
+        replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
 
 
 @contextmanager
 def writer(job: Path):
-    with (job / ".writer").open("a") as lock:
+    # Lock the same byte even when the file is empty. Closing releases either OS lock.
+    with (job / ".writer").open("a+b") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
             raise RuntimeError("该 Job 已有 worker 正在运行") from exc
         yield
 
 
 def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
     """Copy ordinary files only. Never follow session-supplied links into other trials."""
-    if source.is_symlink() or not source.is_dir():
+    if is_link(source) or not source.is_dir() or is_link(dest):
         raise ValueError(f"不是有效目录: {source}")
     excluded = set()
     if artifacts:
         excluded.add(".git")
         for spec in installed_specs():
             excluded.update(spec.private_dirs)
+        excluded = {os.path.normcase(name) for name in excluded}
     skipped = []
     dest.mkdir(parents=True, exist_ok=True)
     for root, dirs, files in os.walk(source):
         base = Path(root)
         out = dest / base.relative_to(source)
+        if is_link(out):
+            raise ValueError(f"归档目标目录包含链接: {out}")
         out.mkdir(exist_ok=True)
         for name in list(dirs):
             path = base / name
-            if path.is_symlink() or name in excluded:
+            if is_link(path) or os.path.normcase(name) in excluded:
                 dirs.remove(name)
-                skipped.append(str(path.relative_to(source)))
+                skipped.append(path.relative_to(source).as_posix())
         for name in files:
             path = base / name
-            if path.is_symlink() or not path.is_file():
-                skipped.append(str(path.relative_to(source)))
+            if is_link(path) or not path.is_file():
+                skipped.append(path.relative_to(source).as_posix())
                 continue
+            if is_link(out / name):
+                raise ValueError(f"归档目标文件包含链接: {out / name}")
             shutil.copy2(path, out / name)
     return skipped

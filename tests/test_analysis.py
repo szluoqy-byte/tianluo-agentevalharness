@@ -1,6 +1,8 @@
 """FR-ANA-01..03: independent offline contract tests using only standard result files."""
 
+import importlib.util
 import json
+import ntpath
 import os
 import shutil
 import subprocess
@@ -8,7 +10,9 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from unittest.mock import patch
+from urllib.parse import quote
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "tianluo-eval-analysis"
 STAMP = "2026-12-19T09:00:00+08:00"
@@ -20,7 +24,7 @@ def write(path, **fields):
 
 
 def read(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
 def update(path, **fields):
@@ -29,6 +33,16 @@ def update(path, **fields):
 
 def folder(job, task="ticket", repeat=1):
     return job / "trials" / task / f"trial-{repeat:03d}"
+
+
+def link_directory(link, target):
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)],
+            check=True, capture_output=True,
+        )
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 class AnalysisTest(unittest.TestCase):
@@ -48,6 +62,7 @@ class AnalysisTest(unittest.TestCase):
             cmd,
             cwd=self.home,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
             timeout=15,
@@ -170,15 +185,61 @@ class AnalysisTest(unittest.TestCase):
         for filename in ("markdown", "html"):
             self.assertIn(
                 "../../trials/ticket/trial-001/target/evidence.json",
-                next_paths[filename].read_text(),
+                next_paths[filename].read_text(encoding="utf-8"),
             )
+
+    def test_legacy_windows_paths_bom_and_redirected_console(self):
+        task = "归档 #1"
+        job = self.make_job("中文 空格", ["pass"], tasks=(task,))
+        result = folder(job, task) / "result.json"
+        link = read(result)["evidence_path"]
+        update(result, evidence_path=link.replace("/", "\\"))
+        for item in job.rglob("*.json"):
+            obj = json.dumps(read(item), ensure_ascii=False, indent=2)
+            encoding = "utf-16" if item.parent.name == "verifier" else "utf-8-sig"
+            item.write_text(obj, encoding=encoding, newline="\r\n")
+        with patch.dict(os.environ, PYTHONIOENCODING="cp936"):
+            data, paths = self.invoke(job)
+        self.assertEqual(data["trials"][0]["evidence_path"], link)
+        self.assertEqual(data["trials"][0]["reason"], "核对工单")
+        for key in ("html", "markdown"):
+            document = paths[key].read_text(encoding="utf-8")
+            self.assertIn("../" + quote(link), document)
+            self.assertNotIn(str(job), document)
+        update(result, evidence_path=r"..\outside.json")
+        self.invoke(job, error="evidence_path")
+
+    def test_compare_across_drives_avoids_absolute_links(self):
+        spec = importlib.util.spec_from_file_location("report", SKILL / "scripts/report.py")
+        report = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(report)
+        relative = "trials/任务 #1/trial-001/target/evidence.json"
+        with patch.object(report.os.path, "relpath", ntpath.relpath):
+            for candidate in (r"E:\存档", r"\\server\share\jobs"):
+                title = report.evidence_link(
+                    PureWindowsPath(candidate), relative, PureWindowsPath(r"F:\base\reports")
+                )
+                self.assertIn(relative, title)
+                self.assertNotIn(candidate, title)
+
+    def test_nonportable_names_rejected_before_report(self):
+        job = self.make_job("job", ["pass"])
+        task = read(job / "manifest.json")["tasks"][0]
+        for name in ("CON.txt", "LPT²", "C:escape", "ticket.", "ticket ", "a|b", "x\\y"):
+            with self.subTest(name=name):
+                update(job / "manifest.json", tasks=[dict(task, task_id=name)])
+                self.invoke(job, error="task_id")
+        update(job / "manifest.json", tasks=[task, dict(task, task_id="TICKET")])
+        update(job / "status.json", planned=2)
+        self.invoke(job, error="task_id")
+        self.assertFalse((job / "reports").exists())
 
     def test_rejudge_keeps_denominator_and_unknown(self):
         job = self.make_job("重评", ["pass"] * 8 + ["INSUFFICIENT_EVIDENCE"] * 2, "rejudge")
         update(folder(job) / "metrics.json", actual_models={"judge": ["judge-model"]})
         data, files = self.invoke(job)
         self.assertEqual(data["actual_models"], {"judge": ["judge-model"]})
-        self.assertNotIn("Target 实际模型", files["markdown"].read_text())
+        self.assertNotIn("Target 实际模型", files["markdown"].read_text(encoding="utf-8"))
         self.assertEqual(data["valid_pass_rate"], 1)
         self.assertEqual(data["overall_pass_rate"], 0.8)
         self.assertEqual(data["failed"], 0)
@@ -201,7 +262,7 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(data["paired"]["exclusions"], {"no_valid_result": 5})
         self.assertFalse((new / "reports").exists())
         for key in ("markdown", "html"):
-            rendered = files[key].read_text()
+            rendered = files[key].read_text(encoding="utf-8")
             self.assertIn("-50.0 个百分点", rendered)
             self.assertIn("5/10", rendered)
             self.assertIn("TIMEOUT", rendered)
@@ -238,7 +299,7 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(data["durations"]["target_duration_sec"]["p95"], 20)
         self.assertIsNone(data["average_reward"])
         self.assertIsNone(data["valid_pass_rate"])
-        self.assertIn("未完成", files["html"].read_text())
+        self.assertIn("未完成", files["html"].read_text(encoding="utf-8"))
         self.assertTrue(files["report_dir"].name.startswith("partial-"))
         self.assertFalse((job / "reports" / "summary.json").exists())
 
@@ -249,7 +310,7 @@ class AnalysisTest(unittest.TestCase):
         data, paths = self.invoke(job)
         self.assertIn("onerror", data["trials"][0]["reason"])
         for key in ("html", "markdown"):
-            source = paths[key].read_text()
+            source = paths[key].read_text(encoding="utf-8")
             self.assertIn("x%20%231", source)
             self.assertNotIn("<img", source)
             if key == "markdown":
@@ -267,7 +328,7 @@ class AnalysisTest(unittest.TestCase):
         for candidate in (None, two):
             _, files = self.invoke(one, candidate)
             for key in ("summary", "markdown", "html"):
-                source = files[key].read_text()
+                source = files[key].read_text(encoding="utf-8")
                 self.assertIn("test/test-model", source)
                 self.assertNotIn("private-key", source)
                 if candidate and key != "summary":
@@ -294,7 +355,7 @@ class AnalysisTest(unittest.TestCase):
         self.assertIsNone(data["candidate"]["runtime_version"])
         self.assertEqual(data["candidate"]["actual_models"], {})
         for key in ("html", "markdown"):
-            rendered = files[key].read_text()
+            rendered = files[key].read_text(encoding="utf-8")
             for value in ("运行态 test 2.3", "适配器版本 0.1", "配置模型", "Target 实际模型", "a、b、c"):
                 self.assertIn(value, rendered)
             self.assertNotIn("<img>", rendered)
@@ -325,13 +386,16 @@ class AnalysisTest(unittest.TestCase):
     def test_reject_links_outside_job(self):
         job = self.make_job("one", ["pass"])
         other = self.make_job("two", ["pass"])
-        (job / "reports").symlink_to(other, target_is_directory=True)
+        link_directory(job / "reports", other)
         self.invoke(job, error="符号链接")
         self.assertFalse((other / "summary.json").exists())
-        (job / "reports").unlink()
+        if os.name == "nt":
+            (job / "reports").rmdir()
+        else:
+            (job / "reports").unlink()
         target = folder(job) / "target"
         shutil.rmtree(target)
-        target.symlink_to(folder(other) / "target", target_is_directory=True)
+        link_directory(target, folder(other) / "target")
         self.invoke(job, error="符号链接")
 
     def test_concurrent_calls_keep_distinct_reports(self):

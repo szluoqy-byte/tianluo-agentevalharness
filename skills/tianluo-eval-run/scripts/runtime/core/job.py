@@ -8,7 +8,7 @@ from pathlib import Path
 from ..adapters.registry import bind
 from .loader import load_tasks, snapshot_tasks
 from .scheduler import schedule
-from .store import now, read, write, writer
+from .store import is_link, now, read, write, writer
 from .trial import Trial
 
 
@@ -44,8 +44,8 @@ async def initialize(args):
             raise ValueError("重评要求完整保留原 Task ID 集合")
     adapter = await bind(workspace)
     job = workspace / "jobs" / str(uuid.uuid4())
-    if job.parent.is_symlink():
-        raise ValueError("jobs 目录不能是符号链接")
+    if is_link(job.parent):
+        raise ValueError("jobs 目录不能是符号链接或目录联接")
     tasks = snapshot_tasks(source, job / "snapshot")
     config = {
         "job_id": job.name,
@@ -79,7 +79,7 @@ async def initialize(args):
                 "task_id": task.task_id,
                 "input_hash": input_hash,
                 "eval_hash": task.eval_hash,
-                "snapshot_path": str(task.path.relative_to(job)),
+                "snapshot_path": task.path.relative_to(job).as_posix(),
             }
         )
     write(job / "config.json", config)
@@ -108,9 +108,10 @@ async def report(job):
             "report_state": "unavailable",
             "report_message": "请安装 tianluo-eval-analysis 后重新分析",
         }
-    with (job / "analysis.log").open("a") as log:
+    with (job / "analysis.log").open("ab") as log:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
+            "-X", "utf8",
             str(command),
             "--job",
             str(job),

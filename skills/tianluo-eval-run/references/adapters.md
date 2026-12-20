@@ -27,7 +27,8 @@ ADAPTER = ExampleAdapter
 - `detect(workspace)` 只检查本地上下文。新 Job 必须恰好匹配一个适配器。未匹配时展示各自的 `hint`，优先提示如何在宿主内调用。
 - `connect(workspace)` 校验平台并返回本类实例，提供稳定的 `instance_id`、平台版本 `runtime_version` 和可公开的 `model_config`。配置模型未知时使用 `{"model": None}`。不要复制整份配置或凭证。后台接管按原 Job 的 `runtime_type` 重新连接并比对 `instance_id`。
 - `private_dirs` 声明交付物中应跳过的目录名，`secret_env` 声明准备和清理脚本不能继承的变量名。两者使用元组，框架对所有已安装适配器取并集。
-- 可选的 `worker_context()` 返回后台进程需要额外继承的环境变量字典和文件描述符元组。启动器在原宿主进程树中完成识别，仅将这些信息传给后台进程，不写入 Job。前台直接使用已绑定的实例。
+- 可选的 `worker_context()` 返回后台进程需要额外继承的环境变量字典和文件描述符元组。启动器在原宿主进程树中完成识别，仅将这些信息传给后台进程，不写入 Job。前台直接使用已绑定的实例。Windows 通过 [handle_list](https://docs.python.org/3/library/subprocess.html#subprocess.STARTUPINFO.lpAttributeList) 传递指定的底层句柄以维持服务生命周期，子进程不能假定文件描述符编号不变。
+- 使用 `host_path` 处理宿主回报的盘符和 Git Bash 路径。启动子进程时保留参数边界，后台和停止逻辑复用 [processes.py](../scripts/runtime/processes.py)。只停止自己启动并仍持有的子进程。
 
 ## 会话与证据
 
@@ -43,6 +44,10 @@ ADAPTER = ExampleAdapter
 ## 离线检查
 
 在 Run Skill 的 `scripts/` 目录执行以下命令，只加载注册声明和检查方法，不连接运行态。新适配器应将网络、CLI 和认证操作放在 `connect` 及后续方法中。
+
+```powershell
+py -3 -X utf8 -B -c 'from runtime.adapters.registry import discover; print(sorted(discover()))'
+```
 
 ```sh
 python3.11 -B -c 'from runtime.adapters.registry import discover; print(sorted(discover()))'

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from ...core.store import write
-from ..base import AdapterSpec, Event, SessionExport
+from ..base import AdapterSpec, Event, SessionExport, host_path
 from . import host, managed
 
 URL = "TL_OPENCODE_URL"
@@ -66,7 +66,7 @@ def _loaded(messages: list[dict], name: str, expected: Path) -> bool:
             if state.get("status") != "completed" or state["input"].get("name") != name:
                 continue
             directory = state.get("metadata", {}).get("dir")
-            if directory and Path(directory).resolve() == expected.resolve():
+            if directory and host_path(directory).resolve() == expected.resolve():
                 return True
     return False
 
@@ -125,7 +125,7 @@ class OpenCodeAdapter:
         if endpoint:
             adapter = cls(endpoint)
         else:
-            endpoint, password, guard = await asyncio.to_thread(managed.start, binary, workspace)
+            endpoint, password, guard = await asyncio.to_thread(managed.start, [binary], workspace)
             adapter = cls(endpoint, password)
             adapter._guard = guard
             adapter._worker_env.update({PASSWORD: password, MANAGED: binary})
@@ -142,7 +142,7 @@ class OpenCodeAdapter:
         if not health.get("healthy") or not str(health.get("version")).startswith("1."):
             raise RuntimeError("需要健康的 OpenCode v1 服务")
         paths = await self._get("/path", workspace)
-        if Path(paths["directory"]).resolve() != workspace.resolve():
+        if host_path(paths["directory"]).resolve() != workspace.resolve():
             raise RuntimeError("OpenCode 的工作目录与调用方不一致")
         config = await self._get("/config", workspace)
         self.runtime_version = health["version"]
@@ -206,7 +206,7 @@ class OpenCodeAdapter:
             info = await self._get(f"/session/{sid}", workspace)
             if info["id"] != sid or info.get("parentID"):
                 raise RuntimeError("OpenCode 会话身份不匹配")
-            self._directories[sid] = Path(info["directory"]).resolve()
+            self._directories[sid] = host_path(info["directory"]).resolve()
         if self._directories[sid] != workspace.resolve():
             raise RuntimeError("OpenCode 会话与试验工作目录不匹配")
 
@@ -218,7 +218,7 @@ class OpenCodeAdapter:
         sid = info["id"]
         if info.get("parentID") or sid in self._directories:
             raise RuntimeError("OpenCode 未创建独立普通会话")
-        self._directories[sid] = Path(info["directory"]).resolve()
+        self._directories[sid] = host_path(info["directory"]).resolve()
         await self._check(sid, workspace)
         return sid
 
@@ -231,7 +231,7 @@ class OpenCodeAdapter:
             if item.get("title") == f"TianLuo {role} {operation_id}"
             and not item.get("parentID")
             and item.get("directory")
-            and Path(item["directory"]).resolve() == workspace.resolve()
+            and host_path(item["directory"]).resolve() == workspace.resolve()
         ]
         if len(matches) != 1:
             return None

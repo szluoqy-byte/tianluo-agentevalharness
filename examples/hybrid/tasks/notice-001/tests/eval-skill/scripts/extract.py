@@ -11,7 +11,7 @@ def extract(context):
     index_path = Path(context["evidence_index_path"])
     if not index_path.is_file():
         return {"insufficient": "交付物归档索引缺失"}
-    index = json.loads(index_path.read_text(encoding="utf-8"))
+    index = json.loads(index_path.read_bytes())
     if not artifacts.is_dir() or not index["ready"]:
         return {"insufficient": "交付物目录缺失或归档未完成"}
     for entry in index["unavailable"]:
@@ -22,7 +22,7 @@ def extract(context):
     if not path.is_file():
         return {"checks": {"file": False}}
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        text = path.read_text(encoding="utf-8-sig").strip()
     except UnicodeDecodeError:
         return {"checks": {"file": True, "utf8": False}}
 
@@ -41,16 +41,18 @@ def extract(context):
 
 
 def main(context_path):
-    context = json.loads(context_path.read_text(encoding="utf-8"))
+    context = json.loads(context_path.read_bytes())
     result = extract(context)
     if "insufficient" in result:
         print(json.dumps({**result, "mode": context["mode"]}, ensure_ascii=False))
         return
     report = json.dumps(result, ensure_ascii=False)
     output = Path(context["output_dir"]) / "notice-checks.json"
-    output.write_text(report + "\n", encoding="utf-8")
+    output.write_text(report + "\n", encoding="utf-8", newline="\n")
     print(report)
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     main(Path(sys.argv[1]))

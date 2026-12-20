@@ -11,8 +11,9 @@ import sys
 import uuid
 from pathlib import Path
 
-from ...core.store import read, write
-from ..base import AdapterSpec
+from ...core.store import is_link, read, write
+from ...processes import detached
+from ..base import AdapterSpec, host_path
 from .protocol import loaded, result_event, session_export
 
 BIN = "TL_CLAUDE_CODE_BIN"
@@ -59,10 +60,10 @@ def _turn(workspace, operation):
 
 def _session(workspace, sid=None):
     folder = _directory(workspace)
-    if folder.is_symlink():
+    if is_link(folder):
         raise ValueError("Claude Code 会话目录不能是链接")
     meta = read(folder / "session.json")
-    if meta["directory"] != str(workspace.resolve()) or (sid and meta["id"] != sid):
+    if host_path(meta["directory"]) != workspace.resolve() or (sid and meta["id"] != sid):
         raise ValueError("Claude Code 会话与工作目录不匹配")
     return meta
 
@@ -81,9 +82,8 @@ class ClaudeCodeAdapter:
         self.runtime_version = version
         self.model = os.getenv("TL_CLAUDE_CODE_MODEL") or None
         env_model = self.model or os.getenv("ANTHROPIC_MODEL")
-        home = (
-            Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser().resolve()
-        )
+        home = host_path(os.getenv("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude"))
+        home = home.expanduser().resolve()
         # Preserve the v0.1 binding fingerprint for jobs created before settings discovery.
         binding = {"claude_code_version": version, "model": env_model}
         identity = [binary, str(home), binding, os.getenv("ANTHROPIC_BASE_URL")]
@@ -101,9 +101,9 @@ class ClaudeCodeAdapter:
         command = os.getenv(BIN)
         if not command and _in_claude():
             command = os.getenv(HOST_BIN)
-            if command and not Path(command).is_absolute():
+            if command and not host_path(command).is_absolute():
                 raise ValueError(f"Claude Code 宿主提供的 {HOST_BIN} 必须是绝对路径")
-        binary = shutil.which(command or "claude")
+        binary = shutil.which(str(host_path(command)) if command else "claude")
         if not binary:
             raise ValueError("未找到 Claude Code CLI，请检查宿主可执行文件或 PATH")
         binary = str(Path(binary).resolve())
@@ -114,7 +114,8 @@ class ClaudeCodeAdapter:
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=10,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ValueError("无法获取 Claude Code CLI 版本") from exc
@@ -180,7 +181,7 @@ class ClaudeCodeAdapter:
             raise RuntimeError("Claude Code 上一轮尚未结束")
         folder = _turn(workspace, operation_id)
         folder.mkdir(mode=0o700)
-        (folder / "prompt.txt").write_text(text, encoding="utf-8")
+        (folder / "prompt.txt").write_text(text, encoding="utf-8", newline="")
         command = self._command(meta)
         meta["turns"].append(operation_id)
         write(folder.parent / "session.json", meta)
@@ -202,10 +203,10 @@ class ClaudeCodeAdapter:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                **detached(),
             )
         except OSError:
-            (folder / "exit").write_text("127")
+            (folder / "exit").write_text("127", encoding="ascii")
             raise
 
     async def poll(self, session_id, workspace):
@@ -220,7 +221,7 @@ class ClaudeCodeAdapter:
             if ended:
                 raise RuntimeError("Claude Code 子进程没有留下退出回执")
             return None
-        code = int((folder / "exit").read_text())
+        code = int((folder / "exit").read_text(encoding="ascii"))
         return await asyncio.to_thread(
             result_event, folder / "events.jsonl", session_id, op, workspace, meta["role"], code
         )
@@ -232,9 +233,13 @@ class ClaudeCodeAdapter:
         folder = _turn(workspace, meta["turns"][-1])
         if not (folder / "exit").is_file():
             (folder / "stop").touch()
-            for _ in range(60):
+            # Windows taskkill can take 5s, plus up to 2s to observe the exit.
+            for _ in range(100):
                 if (folder / "exit").is_file():
                     break
+                process = self._processes.get(session_id)
+                if process and process.poll() is not None and not (folder / "exit").is_file():
+                    return False
                 await asyncio.sleep(0.1)
             else:
                 return False
@@ -271,9 +276,9 @@ class ClaudeCodeAdapter:
             turns.append(
                 {
                     "operation_id": operation,
-                    "prompt": (folder / "prompt.txt").read_text(encoding="utf-8"),
+                    "prompt": (folder / "prompt.txt").read_bytes().decode("utf-8"),
                     "events": name if path.is_file() else None,
-                    "exit_code": int((folder / "exit").read_text()),
+                    "exit_code": int((folder / "exit").read_text(encoding="ascii")),
                 }
             )
         write(dest / "session.json", {"session": meta, "turns": turns})

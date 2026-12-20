@@ -4,7 +4,6 @@ import json
 import os
 import re
 import secrets
-import tempfile
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-RUN_COMMAND = "python3.11 -B .claude/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
+from cli_environment import PYTHON, isolated_environment, temporary_project
+
+RUN_COMMAND = f"{PYTHON} -B .claude/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
 HOST_PROMPT = "请用天罗 Run 技能评测 ticket 目录。"
 
 
@@ -52,7 +53,7 @@ def _reply(request):
         if part["type"] == "tool_use"
     ]
     system = "\n".join(part.get("text", "") for part in _blocks(request.get("system")))
-    match = re.search(r"(?i)working directory:\s*(/[^\n]+)", system)
+    match = re.search(r"(?i)working directory:\s*((?:/|[a-z]:[\\/]|\\\\)[^\r\n]+)", system)
     cwd = Path(match[1].strip()) if match else Path(".")
 
     def write(name, data):
@@ -64,7 +65,9 @@ def _reply(request):
         if not calls:
             return _tool("Skill", skill="tianluo-eval-run")
         if calls == ["Skill"]:
-            return _tool("Bash", command=RUN_COMMAND)
+            tools = {item.get("name") for item in request.get("tools", [])}
+            shell = "PowerShell" if "PowerShell" in tools and "Bash" not in tools else "Bash"
+            return _tool(shell, command=RUN_COMMAND)
         return _text("已提交。")
 
     question = "请提供负责人和优先级。"
@@ -157,7 +160,7 @@ class Messages(BaseHTTPRequestHandler):
 def local_anthropic():
     """Use a throwaway home, a local-only endpoint and no inherited credentials."""
     with (
-        tempfile.TemporaryDirectory() as tmp,
+        temporary_project() as tmp,
         ThreadingHTTPServer(("127.0.0.1", 0), Messages) as server,
     ):
         root = Path(tmp).resolve()
@@ -169,7 +172,7 @@ def local_anthropic():
             "permissions": {"allow": ["Read", "Skill", "Write", "Edit"]},
         }
         (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-        env = {"PATH": os.environ["PATH"]}
+        env = isolated_environment(home)
         env.update(
             HOME=str(home),
             CLAUDE_CONFIG_DIR=str(config),

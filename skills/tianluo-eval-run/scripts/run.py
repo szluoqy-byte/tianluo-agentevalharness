@@ -16,6 +16,7 @@ from runtime.adapters.base import WorkerContext
 from runtime.adapters.registry import bind
 from runtime.core.job import initialize, inspect_job, worker
 from runtime.core.store import now, read, write, writer
+from runtime.processes import worker_options
 
 
 def positive(n):
@@ -61,10 +62,11 @@ def launch(job, foreground, adapter):
         return asyncio.run(worker(job, identity, adapter))
     # Resolve the host while still in its process tree. The worker can outlive this shell.
     env, fds = adapter.worker_context() if isinstance(adapter, WorkerContext) else ({}, ())
-    with (job / "worker.log").open("a") as log:
+    with (job / "worker.log").open("ab") as log, worker_options(fds) as options:
         child = subprocess.Popen(
             [
                 sys.executable,
+                "-X", "utf8",
                 str(Path(__file__).resolve()),
                 "_worker",
                 "--job",
@@ -76,9 +78,8 @@ def launch(job, foreground, adapter):
             stdout=log,
             stderr=log,
             env={**os.environ, **env},
-            pass_fds=fds,
-            start_new_session=True,
             close_fds=True,
+            **options,
         )
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
@@ -121,9 +122,14 @@ def main(args):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     os.umask(0o077)
     try:
         sys.exit(main(parse()))
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        message = str(exc)
+        if getattr(exc, "winerror", None) == 206 or "[WinError 206]" in message:
+            message += "。请缩短工作空间和资产路径，并检查系统的长路径设置"
+        print(json.dumps({"error": message}, ensure_ascii=False), file=sys.stderr)
         sys.exit(2)

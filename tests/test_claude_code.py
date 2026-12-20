@@ -32,7 +32,7 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root)}))
 
     def records(self, *rows):
-        self.path.write_text("".join(json.dumps({"session_id": "one", **r}) + "\n" for r in rows))
+        self.path.write_text("".join(json.dumps({"session_id": "one", **r}) + "\n" for r in rows), encoding="utf-8")
 
     async def test_detection_and_conflicting_bindings(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -48,10 +48,17 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
                 await registry.bind(self.root)
 
     async def test_host_binary_without_path_and_explicit_override(self):
-        cli = self.root / "host CLI"
-        cli.write_text("#!/bin/sh\necho '2.1.353 (Claude Code)'\n")
-        cli.chmod(0o700)
-        with patch.dict(os.environ, {"PATH": "", "HOME": str(self.root)}, clear=True):
+        cli = self.root / "host CLI.exe"
+        cli.touch(mode=0o700)
+        with (
+            patch.dict(
+                os.environ, {"PATH": "", "HOME": str(self.root), "USERPROFILE": str(self.root)},
+                clear=True,
+            ),
+            patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout="2.1.353 (Claude Code)\n"
+            )),
+        ):
             os.environ["CLAUDE_CODE_EXECPATH"] = str(cli)
             self.assertFalse(ClaudeCodeAdapter.detect(self.root))
             os.environ["CLAUDE_CODE_SESSION_ID"] = "host"
@@ -71,7 +78,7 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root)}, clear=True):
             original = adapter()
             self.assertIsNone(original.model_config["model"])
-            config.write_text('{"model":"configured","env":{"ANTHROPIC_API_KEY":"private"}}')
+            config.write_text('{"model":"configured","env":{"ANTHROPIC_API_KEY":"private"}}', encoding="utf-8")
             configured = adapter()
             self.assertEqual(configured.runtime_version, "2.1.0")
             self.assertEqual(configured.instance_id, original.instance_id)
@@ -80,7 +87,7 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
             )
             meta = {"id": "one", "role": "target", "turns": []}
             self.assertNotIn("--model", configured._command(meta))
-            config.write_text('{"model":"alias","env":{"ANTHROPIC_MODEL":"from-settings-env"}}')
+            config.write_text('{"model":"alias","env":{"ANTHROPIC_MODEL":"from-settings-env"}}', encoding="utf-8")
             self.assertEqual(adapter().model_config["model"], "from-settings-env")
             os.environ["ANTHROPIC_MODEL"] = "from-process"
             self.assertEqual(adapter().model_config["model"], "from-process")
@@ -94,11 +101,11 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         home = self.root / ".claude"
         home.mkdir()
         config = home / "settings.json"
-        with patch.dict(os.environ, {"HOME": str(self.root)}, clear=True):
+        with patch.dict(os.environ, {"HOME": str(self.root), "USERPROFILE": str(self.root)}, clear=True):
             for text in ("malformed", '{"env":"invalid","model":123}', '{"model":"  "}'):
-                config.write_text(text)
+                config.write_text(text, encoding="utf-8")
                 self.assertIsNone(ClaudeCodeAdapter("claude", "2").model_config["model"])
-            config.write_text('{"model":"from-home"}')
+            config.write_text('{"model":"from-home"}', encoding="utf-8")
             self.assertEqual(ClaudeCodeAdapter("claude", "2").model_config["model"], "from-home")
 
     def test_session_export_tracks_models_per_turn_and_ignores_unrelated_events(self):
@@ -179,25 +186,24 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
     def test_private_runtime_directories_are_not_deliverables(self):
         for name in (".opencode", ".claude", ".git"):
             (self.work / name).mkdir()
-        (self.work / "ok.txt").write_text("ok")
+        (self.work / "ok.txt").write_text("ok", encoding="utf-8")
         outputs = self.root / "artifacts"
         copy_files(self.work, outputs, artifacts=True)
         self.assertEqual(list(outputs.iterdir()), [outputs / "ok.txt"])
 
     async def test_stop_after_worker_reconnect_no_replay(self):
         # A sleeping executable stands in for one in-flight turn. It never calls a model.
-        exe = self.root / "local cli"
+        exe = self.root / "local cli.py"
         exe.write_text(
-            "#!" + sys.executable + "\n"
             "from pathlib import Path\nimport os, time\n"
             "assert 'CLAUDE_CODE_MESSAGING_TOKEN' not in os.environ\n"
             "assert 'CLAUDE_CODE_SESSION_ID' not in os.environ\n"
             "assert os.environ['ANTHROPIC_API_KEY'] == 'test-only'\n"
-            "with Path('requests').open('a') as f: f.write('one')\n"
-            "time.sleep(12)\n"
+            "with Path('requests').open('a', encoding='ascii') as f: f.write('one')\n"
+            "time.sleep(12)\n", encoding="utf-8"
         )
-        exe.chmod(0o700)
         first = ClaudeCodeAdapter(str(exe), "test")
+        first._command = lambda meta: [sys.executable, str(exe)]
         sid = await first.create_session("target", self.work, "create")
         self.assertEqual(await first.find_session("target", self.work, "create"), sid)
         self.assertIsNone(await first.find_session("user", self.work, "create"))
@@ -222,7 +228,7 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await later.submit(sid, self.work, "another", "duplicate")
             self.assertTrue(await later.stop(sid, self.work))
-            self.assertEqual((self.work / "requests").read_text(), "one")
+            self.assertEqual((self.work / "requests").read_text(encoding="utf-8-sig"), "one")
             self.assertEqual((await later.poll(sid, self.work)).kind, "error")
         finally:
             self.assertTrue(await first.stop(sid, self.work))
@@ -234,7 +240,8 @@ class ClaudeIntegration(unittest.TestCase):
         from claude_fixture import HOST_PROMPT, RUN_COMMAND, local_anthropic
 
         # A custom path may select the test host but is never passed on to Run.
-        host = os.getenv("TL_CLAUDE_CODE_BIN") or "claude"
+        host = shutil.which(os.getenv("TL_CLAUDE_CODE_BIN") or "claude")
+        self.assertIsNotNone(host, "找不到 Claude Code CLI")
         with local_anthropic() as (root, server):
             work = root / "project with spaces"
             work.mkdir()
@@ -264,12 +271,14 @@ class ClaudeIntegration(unittest.TestCase):
                 "--allowedTools",
                 f"Bash({RUN_COMMAND})",
             ]
+            if os.name == "nt":
+                args.append(f"PowerShell({RUN_COMMAND})")
             proc = subprocess.run(
-                args, cwd=work, input=HOST_PROMPT, text=True, capture_output=True, timeout=60
+                args, cwd=work, input=HOST_PROMPT, encoding="utf-8", capture_output=True, timeout=60
             )
             self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
             host_log = root / "control.jsonl"
-            host_log.write_text(proc.stdout)
+            host_log.write_text(proc.stdout, encoding="utf-8")
             rows = list(map(json.loads, proc.stdout.splitlines()))
             (controller,) = [r["session_id"] for r in rows if r.get("subtype") == "init"]
             skill = work / ".claude/skills/tianluo-eval-run"
@@ -284,7 +293,7 @@ class ClaudeIntegration(unittest.TestCase):
             # The host has exited. The detached worker must own all three role sessions.
             deadline = time.monotonic() + 60
             while True:
-                status = json.loads((job / "status.json").read_text())
+                status = json.loads((job / "status.json").read_text(encoding="utf-8-sig"))
                 if status["report_state"] != "pending":
                     break
                 if status["state"] == "RECOVERY_REQUIRED" or time.monotonic() >= deadline:
@@ -293,7 +302,7 @@ class ClaudeIntegration(unittest.TestCase):
             trial = job / "trials/ticket-001/trial-001"
 
             def read(path):
-                return json.loads((trial / path).read_text())
+                return json.loads((trial / path).read_text(encoding="utf-8-sig"))
 
             result = read("result.json")
             self.assertEqual(result.get("verdict"), "pass", result)
@@ -307,7 +316,7 @@ class ClaudeIntegration(unittest.TestCase):
                 },
             )
             self.assertEqual(read("target/evidence.json")["runtime_type"], "claude_code")
-            manifest = json.loads((job / "manifest.json").read_text())
+            manifest = json.loads((job / "manifest.json").read_text(encoding="utf-8-sig"))
             self.assertEqual(
                 manifest["runtime_version"], manifest["model_config"]["claude_code_version"]
             )
@@ -321,7 +330,7 @@ class ClaudeIntegration(unittest.TestCase):
                 ids.add(sid)
                 self.assertEqual(len(archive["turns"]), turns)
                 for turn in archive["turns"]:
-                    lines = (trial / role / "session" / turn["events"]).read_text().splitlines()
+                    lines = (trial / role / "session" / turn["events"]).read_text(encoding="utf-8-sig").splitlines()
                     (terminal,) = [r for r in map(json.loads, lines) if r["type"] == "result"]
                     self.assertEqual(terminal["session_id"], sid)
                     (init,) = [r for r in map(json.loads, lines) if r.get("subtype") == "init"]
@@ -334,7 +343,7 @@ class ClaudeIntegration(unittest.TestCase):
             self.assertEqual(len(ids), 3)
             self.assertNotIn(controller, ids)
             self.assertEqual(status["report_state"], "generated")
-            self.assertEqual(json.loads((job / "reports/summary.json").read_text())["passed"], 1)
+            self.assertEqual(json.loads((job / "reports/summary.json").read_text(encoding="utf-8-sig"))["passed"], 1)
             self.assertTrue(
                 (trial / "judge/.claude/skills/evaluate-local-ticket/SKILL.md").is_file()
             )

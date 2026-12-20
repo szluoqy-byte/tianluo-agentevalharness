@@ -7,11 +7,52 @@ import json
 import math
 import os
 import re
+import sys
 import tomllib
 from pathlib import Path
 
 MARKERS = {"task.toml", "instruction.md", "user.md", "environment", "tests", "solution"}
 ASSET_ERRORS = (ValueError, OSError, RuntimeError, OverflowError)
+SCRIPTS = (".py", ".ps1", ".sh")
+
+
+def portable_name(name) -> bool:
+    """Use the same portable filename rules in each standalone skill."""
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name.isprintable()
+        and not name.endswith((" ", "."))
+        and not re.search(r'[\\/:*?"<>|]', name)
+        and not re.fullmatch(
+            r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
+            name.partition(".")[0].rstrip(" ").upper(),
+        )
+    )
+
+
+def children(directory: Path):
+    seen = set()
+    for item in sorted(directory.iterdir(), key=lambda p: p.name):
+        if not portable_name(item.name):
+            raise ValueError(f"文件或目录名不适用于 Windows: {item}")
+        if item.name.casefold() in seen:
+            raise ValueError(f"文件或目录名冲突（忽略大小写）: {item}")
+        seen.add(item.name.casefold())
+        yield item
+
+
+def script_path(folder, env, key):
+    if key in env:
+        return env[key]
+    directory = folder / "environment"
+    if not directory.is_dir():
+        return None
+    names = {key + ext for ext in SCRIPTS}
+    found = [p for p in directory.iterdir() if p.name.casefold() in names]
+    if len(found) > 1:
+        raise ValueError(f"多个默认 {key} 脚本，请在 [tianluo.environment] 指定 {key}")
+    return found[0].relative_to(folder).as_posix() if found else None
 
 
 def under(root: Path, path: Path) -> Path:
@@ -26,7 +67,7 @@ def inspect_tree(root: Path, item: Path, parents=()) -> None:
     if real in parents:
         raise ValueError(f"目录循环引用: {item}")
     if real.is_dir():
-        for child in sorted(item.iterdir()):
+        for child in children(item):
             inspect_tree(root, child, parents + (real,))
     elif not real.is_file():
         raise ValueError(f"不支持的文件类型: {item}")
@@ -40,8 +81,7 @@ def read(path: Path) -> str:
 
 
 def read_config(path: Path) -> dict:
-    with path.open("rb") as stream:
-        return tomllib.load(stream)
+    return tomllib.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def check_skill(path: Path) -> str:
@@ -56,9 +96,11 @@ def check_skill(path: Path) -> str:
         if value in {"", "null", "~"} or value.startswith("#"):
             raise ValueError(f"SKILL.md 缺少有效的 {key}")
         if key == "name" and (
-            len(value) > 64 or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", value)
+            not portable_name(value)
+            or len(value) > 64
+            or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", value)
         ):
-            raise ValueError("name 应为 1 至 64 位小写字母、数字及连字符")
+            raise ValueError("name 应为 1 至 64 位小写字母、数字及连字符，不能是 Windows 设备名")
     return header[2]
 
 
@@ -91,40 +133,44 @@ def review(source: Path) -> dict:
             return {}
         return val
 
-    def reference(value, default):
-        if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
+    def reference(value):
+        if not isinstance(value, str) or not value.strip():
             raise ValueError(f"引用应是相对路径: {value!r}")
+        value = value.replace("\\", "/")
+        if value.startswith("/") or any(
+            part not in ("", ".", "..") and not portable_name(part) for part in value.split("/")
+        ):
+            raise ValueError(f"引用应是可移植的相对路径: {value!r}")
         item = Path(os.path.normpath(folder / value))
         if not item.is_relative_to(root):
             raise ValueError(f"引用越出 Dataset: {value}")
-        if item != folder / default:
+        if not item.is_relative_to(folder):
             inspect_tree(root, item)
         return item
 
     source = source.expanduser().absolute()
     try:
-        if source.parent.name == "tasks" and not (source / "tasks").is_dir():
+        if source.parent == source.parent.parent / "tasks" and not (source / "tasks").is_dir():
             root = source.parent.parent.resolve(strict=True)
             folders = [root / "tasks" / source.name]
         else:
             base = (
                 source.parent
-                if source.name == "tasks" and not (source / "tasks").is_dir()
+                if source == source.parent / "tasks" and not (source / "tasks").is_dir()
                 else source
             )
             root = base.resolve(strict=True)
             tree = root / "tasks"
             under(root, tree)
             folders = []
-            for item in sorted(tree.iterdir()):
-                if item.is_symlink():
-                    under(root, item)
-                if item.is_dir() and any(p.name in MARKERS for p in item.iterdir()):
+            for item in children(tree):
+                under(root, item)  # Check junctions before enumerating task markers.
+                if item.is_dir() and any(p.name.casefold() in MARKERS for p in item.iterdir()):
                     folders.append(item)
         if not folders:
             raise ValueError("目录内没有可审查的任务")
         shared = root / "shared"
-        if shared.exists() or shared.is_symlink():
+        if os.path.lexists(shared):
             check(shared, "核对共享目录的路径和文件类型", inspect_tree, root, shared)
     except ASSET_ERRORS as exc:
         report(source, exc, "指定 Dataset、tasks 或 tasks 下的单个 Task 目录")
@@ -134,6 +180,8 @@ def review(source: Path) -> dict:
         task_id = folder.name
         start = len(issues)
         try:
+            if not portable_name(folder.name):
+                raise ValueError(f"任务目录名不适用于 Windows: {folder.name!r}")
             inspect_tree(root, folder)
         except ASSET_ERRORS as exc:
             report(folder, exc, "修复无效、越界或循环引用")
@@ -143,20 +191,13 @@ def review(source: Path) -> dict:
         tl = table(config, "tianluo")
         env = table(tl, "environment")
         name = tl.get("task_id", task_id)
-        if (
-            not isinstance(name, str)
-            or not name.strip()
-            or not name.isprintable()
-            or name in {".", ".."}
-            or "/" in name
-            or "\\" in name
-        ):
-            report(config_path, "task_id 无效", "使用单层安全目录名")
+        if not portable_name(name):
+            report(config_path, "task_id 无效", "使用兼容 Windows 的单层安全目录名")
         else:
             task_id = name
-            if task_id in ids:
-                report(config_path, "Task ID 重复", "为每条任务分配唯一标识")
-            ids.add(task_id)
+            if task_id.casefold() in ids:
+                report(config_path, "Task ID 重复（忽略大小写）", "为每条任务分配唯一标识")
+            ids.add(task_id.casefold())
         for key, section in (
             ("agent", table(config, "agent")),
             ("verifier", table(config, "verifier")),
@@ -193,24 +234,17 @@ def review(source: Path) -> dict:
             )
 
         for kind in ("prepare", "cleanup"):
-            default = f"environment/{kind}.sh"
-            if kind in env or (folder / default).exists():
-                file = check(
-                    config_path,
-                    f"核实 {kind} 的相对路径",
-                    reference,
-                    env.get(kind, default),
-                    default,
-                )
-                if file and (not file.is_file() or file.suffix not in {".py", ".sh"}):
-                    report(file, f"{kind} 入口无效", "使用可读的 .sh 或 .py 文件")
-        default = "tests/eval-skill"
+            hint = f"核实 {kind} 的相对路径"
+            value = check(config_path, hint, script_path, folder, env, kind)
+            if value is not None:
+                file = check(config_path, hint, reference, value)
+                if file and (not file.is_file() or file.suffix.lower() not in SCRIPTS):
+                    report(file, f"{kind} 入口无效", "使用可读的 .py、.ps1 或 .sh 文件")
         skill = check(
             config_path,
             "修正显式 eval_skill 引用，不能回退到本地副本",
             reference,
-            tl.get("eval_skill", default),
-            default,
+            tl.get("eval_skill", "tests/eval-skill"),
         )
         if skill:
             entry = skill / "SKILL.md"
@@ -237,6 +271,8 @@ def review(source: Path) -> dict:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description="只读校验天罗任务结构")
     parser.add_argument("path", type=Path, help="Dataset、tasks 或单个 Task 目录")
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结构化诊断")

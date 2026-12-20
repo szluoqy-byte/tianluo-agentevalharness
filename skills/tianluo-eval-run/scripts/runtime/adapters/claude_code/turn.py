@@ -1,10 +1,14 @@
 """Watch one CLI process independently of the Job worker, including across resume."""
 
 import os
-import signal
 import subprocess
 import sys
 from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from runtime.core.store import replace
+from runtime.processes import detached, stop_tree
 
 
 def run(folder, command):
@@ -17,23 +21,26 @@ def run(folder, command):
     with (folder / "prompt.txt").open("rb") as prompt, (folder / "events.jsonl").open("xb") as log:
         try:
             child = subprocess.Popen(
-                command, stdin=prompt, stdout=log, stderr=subprocess.DEVNULL, start_new_session=True
+                command, stdin=prompt, stdout=log, stderr=subprocess.DEVNULL, **detached()
             )
         except OSError:
             return 127
         while child.poll() is None:
             if cancel.exists():
-                for sig in (signal.SIGTERM, signal.SIGKILL):
+                for force in ((True,) if os.name == "nt" else (False, True)):
                     try:
-                        os.killpg(child.pid, sig)
-                    except ProcessLookupError:
-                        break
-                    try:
+                        stop_tree(child.pid, force=force)
                         child.wait(timeout=2)
                         break
                     except subprocess.TimeoutExpired:
                         continue
-                child.wait()
+                    except (OSError, RuntimeError):
+                        if child.poll() is None:
+                            raise
+                        break
+                if child.poll() is None:
+                    # No exit receipt until the process is known to have stopped.
+                    raise RuntimeError("无法确认 Claude Code 子进程已停止")
                 return 130
             try:
                 child.wait(timeout=0.15)
@@ -47,4 +54,4 @@ if __name__ == "__main__":
     code = run(path, sys.argv[2:])
     temp = path / "exit.tmp"
     temp.write_text(str(code), encoding="ascii")
-    temp.replace(path / "exit")
+    replace(temp, path / "exit")

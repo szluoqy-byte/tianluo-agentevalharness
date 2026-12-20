@@ -1,13 +1,11 @@
 """Interpret native Claude Code stream-json. Never score task contents here."""
 
-from pathlib import Path
-
 from ...core.store import decode
-from ..base import Event, SessionExport
+from ..base import Event, SessionExport, host_path
 
 
 def events(path):
-    with path.open(encoding="utf-8") as stream:
+    with path.open(encoding="utf-8-sig") as stream:
         for line in stream:
             if line.strip():
                 yield decode(line)
@@ -71,7 +69,7 @@ def result_event(path, sid, operation, workspace, role, code):
         if row.get("session_id") not in (None, sid):
             return error("Claude Code 返回了其他会话的记录")
         if row.get("type") == "system" and row.get("subtype") == "init":
-            if row.get("cwd") and Path(row["cwd"]).resolve() != workspace.resolve():
+            if row.get("cwd") and host_path(row["cwd"]).resolve() != workspace.resolve():
                 return error("Claude Code 工作目录不匹配")
             if role == "user" and row.get("tools"):
                 return error("模拟用户会话未禁用全部工具")
@@ -127,8 +125,8 @@ def loaded(path, sid, name, expected):
                     and receipt.get("commandName") == name
                 )
             if launched and row.get("isSynthetic") and part.get("type") == "text":
-                first = part.get("text", "").partition("\n")[0]
+                first = part.get("text", "").partition("\n")[0].rstrip("\r")
                 prefix = "Base directory for this skill: "
                 if first.startswith(prefix):
-                    return Path(first[len(prefix) :]).resolve() == expected.resolve()
+                    return host_path(first[len(prefix) :]).resolve() == expected.resolve()
     return False

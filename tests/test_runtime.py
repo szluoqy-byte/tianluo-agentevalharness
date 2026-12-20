@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from cli_environment import temporary_project
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/tianluo-eval-run/scripts"))
 from runtime.adapters import registry
@@ -19,7 +21,7 @@ from runtime.core.trial import Trial
 
 
 def read(path):
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def result(job, task="total-001", index=1):
@@ -28,9 +30,7 @@ def result(job, task="total-001", index=1):
 
 class Runtime(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.enterContext(temporary_project())).resolve()
         self.run = self.root / "skills/tianluo-eval-run"
         self.cli = self.run / "scripts/run.py"
         self.tasks = self.root / "dataset"
@@ -55,7 +55,7 @@ class Runtime(unittest.TestCase):
             cwd=self.root,
             capture_output=True,
             check=False,
-            text=True,
+            encoding="utf-8",
             timeout=50,
         )
         self.assertEqual(proc.returncode, expect, proc.stderr + proc.stdout)
@@ -68,7 +68,7 @@ class Runtime(unittest.TestCase):
         return Path(data["job_dir"])
 
     def events(self):
-        return [json.loads(l) for l in (self.root / "events").read_text().splitlines()]
+        return [json.loads(l) for l in (self.root / "events").read_text(encoding="utf-8-sig").splitlines()]
 
     def wait(self, job, predicate):
         end = time.monotonic() + 20
@@ -118,13 +118,13 @@ class Runtime(unittest.TestCase):
         events = self.events()
         self.assertEqual(sum(e["kind"] == "open" for e in events), 6)
         first = next(e for e in events if e["kind"] == "submit")
-        self.assertEqual(first["prompt"], (dataset / "tasks/ticket-001/instruction.md").read_text())
+        self.assertEqual(first["prompt"], (dataset / "tasks/ticket-001/instruction.md").read_text(encoding="utf-8-sig"))
 
     def test_partial_rejudge_and_immutability(self):
         parent = self.start("--repeat", "3")
         (parent / "trials/total-001/trial-001/target/response.json").unlink()
         before = (parent / "reports/summary.json").read_bytes()
-        (self.asset / "instruction.md").write_text("新题不能覆盖原指令")
+        (self.asset / "instruction.md").write_text("新题不能覆盖原指令", encoding="utf-8")
         count = len(self.events())
         job = Path(
             self.call("rejudge", "--job", parent, "--tasks", self.tasks, "--foreground")["job_dir"]
@@ -137,7 +137,7 @@ class Runtime(unittest.TestCase):
         self.assertIsNone(result(job)["reward"])
         self.assertEqual((parent / "reports/summary.json").read_bytes(), before)
         path = job / "trials/total-001/trial-003/judge/input/instruction.md"
-        self.assertNotIn("新题", path.read_text())
+        self.assertNotIn("新题", path.read_text(encoding="utf-8-sig"))
 
     def test_added_adapter_and_cross_runtime_privacy(self):
         # This Run copy includes a third adapter. Neither built-in driver is active.
@@ -152,7 +152,7 @@ class Runtime(unittest.TestCase):
         self.env.update(dict.fromkeys(secret_names, "not-for-scripts"))
         scripts = self.asset / "environment"
         scripts.mkdir()
-        with (self.asset / "task.toml").open("a") as config:
+        with (self.asset / "task.toml").open("a", encoding="utf-8") as config:
             config.write(
                 '\n[tianluo.environment]\nprepare = "environment/prepare.py"\n'
                 'cleanup = "environment/cleanup.py"\n'
@@ -164,13 +164,28 @@ class Runtime(unittest.TestCase):
         )
         (scripts / "prepare.py").write_text(
             check + "for d in ('.git', '.fixture', '.claude', '.opencode'):\n"
-            "    os.makedirs('nested/' + d)\n"
+            "    os.makedirs('nested/' + d)\n", encoding="utf-8"
         )
-        (scripts / "cleanup.py").write_text(check)
-        job = self.start()
+        (scripts / "cleanup.py").write_text(check, encoding="utf-8")
+        instruction = "请计算 17 + 25。\r\n只回复数字。\r\n"
+        (self.asset / "instruction.md").write_bytes(instruction.encode("utf-8-sig"))
+        entry = self.asset / "tests/eval-skill/SKILL.md"
+        canonical = entry.read_text(encoding="utf-8-sig")
+        entry.write_text(canonical, encoding="utf-8-sig", newline="\r\n")
+        work = self.root / "中文 workspace"
+        work.mkdir()
+        self.env.update(PYTHONIOENCODING="cp936", PYTHONUTF8="0")
+        job = self.start("--workspace", work)
         self.assertEqual(result(job)["cleanup_status"], "succeeded")
         self.assertEqual(result(job)["verdict"], "pass")
         trial = job / "trials/total-001/trial-001"
+        self.assertEqual(read(trial / "target/instruction.json")["text"], instruction)
+        self.assertEqual((trial / "judge/input/instruction.md").read_bytes(), instruction.encode())
+        snapshot = job / "snapshot/tasks/total-001/tests/eval-skill/SKILL.md"
+        self.assertEqual(snapshot.read_bytes(), entry.read_bytes())
+        staged = trial / "judge/skills/grade-sum/SKILL.md"
+        self.assertEqual(staged.read_bytes(), canonical.encode())
+        self.assertEqual(result(job)["evidence_path"], "trials/total-001/trial-001/target/evidence.json")
         self.assertEqual(list((trial / "target/artifacts/nested").iterdir()), [])
         self.assertTrue((trial / "target/artifacts/answer.txt").is_file())
         manifest = read(job / "manifest.json")
@@ -187,13 +202,13 @@ class Runtime(unittest.TestCase):
     def test_environment_and_bad_evaluations(self):
         scripts = self.asset / "environment"
         scripts.mkdir()
-        (scripts / "prepare.sh").write_text("echo preparing; exit 1")
-        (scripts / "cleanup.sh").write_text('echo "$TL_TRIAL_ID"; exit 1')
+        (scripts / "prepare.py").write_text("raise SystemExit(1)", encoding="utf-8")
+        (scripts / "cleanup.py").write_text("raise SystemExit(1)", encoding="utf-8")
         job = self.start()
         self.assertEqual(result(job)["outcome"], "PREPARE_ERROR")
         self.assertEqual(result(job)["cleanup_status"], "failed")
         self.assertFalse((self.root / "events").exists())
-        (scripts / "prepare.sh").write_text("echo prepared > data.txt")
+        (scripts / "prepare.py").write_text("print('prepared')", encoding="utf-8")
         job = self.start()
         self.assertEqual(result(job)["cleanup_status"], "failed")
         self.assertEqual(result(job)["reward"], 0.75)
@@ -305,14 +320,14 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
     async def test_strict_scores(self):
         with tempfile.TemporaryDirectory() as path:
             output = Path(path)
-            (output / "reward.json").write_text('{"reward":0,"verdict":"fail"}')
-            (output / "reward-details.json").write_text('{"reason":"missing artifact"}')
+            (output / "reward.json").write_text('{"reward":0,"verdict":"fail"}', encoding="utf-8")
+            (output / "reward-details.json").write_text('{"reason":"missing artifact"}', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, r"reward-details\.json.*verdict"):
                 validate(output, "full")
-            (output / "reward-details.json").write_text('{"verdict":"fail","reason":"x"}')
+            (output / "reward-details.json").write_text('{"verdict":"fail","reason":"x"}', encoding="utf-8")
             for raw in ["null", "false", "5", "NaN", "1e999", "-1", '"0.8"', '1,"reward":0.2']:
-                (output / "reward.json").write_text('{"reward":' + raw + "}")
+                (output / "reward.json").write_text('{"reward":' + raw + "}", encoding="utf-8")
                 with self.assertRaises(ValueError):
                     validate(output, "full")
-            (output / "reward.json").write_text('{"reward":0.99}')
+            (output / "reward.json").write_text('{"reward":0.99}', encoding="utf-8")
             self.assertEqual(validate(output, "full")["verdict"], "fail")

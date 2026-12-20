@@ -1,5 +1,26 @@
 # 运行手册
 
+## Windows PowerShell
+
+在宿主内使用当前 Shell 和原生 Windows Python 3.11+。将 `$SkillDir`、`$Dataset` 设为 Skill 安装目录和待评测集的实际路径。使用虚拟环境时用 `python` 替代 `py -3`。运行器向标准输出写 UTF-8 JSON。若要在 Windows PowerShell 5.1 通过管道读取结果，先执行 `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`，保护中文路径。默认后台运行，要求前台等待时给 `start`、`resume` 或 `rejudge` 加上 `--foreground`。
+
+```powershell
+$Run = Join-Path $SkillDir 'scripts\run.py'
+py -3 -X utf8 $Run start --tasks $Dataset
+```
+
+将 `$Job` 设为已有 Job 的 `job_dir`。只有 `status` 是只读查询。恢复和重评可能产生模型费用。
+
+| 目的 | PowerShell 命令 |
+|---|---|
+| 查询 | `py -3 -X utf8 $Run status --job $Job` |
+| 取消 | `py -3 -X utf8 $Run cancel --job $Job` |
+| 恢复 | `py -3 -X utf8 $Run resume --job $Job` |
+| 按原评分规则重评 | `py -3 -X utf8 $Run rejudge --job $Job` |
+| 使用新规则重评 | `py -3 -X utf8 $Run rejudge --job $Job --tasks $Dataset` |
+
+后台写入使用 [Windows 文件锁](https://docs.python.org/3/library/msvcrt.html#msvcrt.locking)。终止受管子进程时调用系统 [taskkill /T /F](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/taskkill)。无法确认停止的会话须先核对再恢复。若宿主关闭时会清理子进程，请保持窗口打开到 Job 完成。以下 `sh` 命令用于 macOS 和 Linux，参数含义各平台相同。
+
 ## 新建评测
 
 一个 Job 使用同一运行态。在当前 [OpenCode](opencode.md) 或 [Claude Code](claude-code.md) 会话内调用，Run 自动识别宿主。只需指定数据集，工作空间默认取当前目录。普通终端缺少宿主上下文时，可用对应平台文档中的手动连接方式。
@@ -15,7 +36,8 @@ python3.11 "$RUN" start --tasks "$DATASET"
 每条 Task 需要 `task.toml`、`instruction.md` 和 `tests/eval-skill/SKILL.md`，也可以用 `[tianluo].eval_skill` 指向同一数据集内的其他 Skill。引用相对 Task 目录。启动固定快照，后续修改原文件不影响该次运行。所有本地文件及运行态记录按可信内容处理。使用独立测试账号和可清理的环境，不要在资产中包含凭据。
 
 - `[agent].timeout_sec` 和 `[verifier].timeout_sec` 默认分别为 600 秒、300 秒，不含排队。执行阶段含用户交互，不逐次重置。
-- `environment/prepare.sh`、`environment/cleanup.sh` 缺省跳过。可在 `[tianluo.environment]` 用 `prepare`、`cleanup` 引用 .sh 或 .py 文件，`timeout_sec` 默认 300。脚本按参数列表执行，工作目录为 Trial 的 `work/`。使用 `TL_JOB_ID`、`TL_TASK_ID`、`TL_TRIAL_ID`、`TL_TASK_DIR`、`TL_WORK_DIR`、`TL_OUTPUT_DIR` 定位文件和日志。
+- `environment/` 下自动发现 `prepare` 和 `cleanup`，各自可用 `.py`、`.ps1` 或 `.sh`，缺省跳过。同一阶段出现多个脚本时，在 `[tianluo.environment]` 用 `prepare`、`cleanup` 指定相对路径，`timeout_sec` 默认 300。脚本按参数列表执行，工作目录为 Trial 的 `work/`。使用 `TL_JOB_ID`、`TL_TASK_ID`、`TL_TRIAL_ID`、`TL_TASK_DIR`、`TL_WORK_DIR`、`TL_OUTPUT_DIR` 定位文件和日志。
+- `.py` 使用运行器的 Python 解释器。`.ps1` 优先使用 `pwsh`，其次为 `powershell.exe`，不载入用户配置文件，遵循本机执行策略。需要 5.1 运行的含中文脚本请用带 BOM 的 UTF-8 保存。`.sh` 使用 LF，Windows 优先准备 Git for Windows 的 Bash，避免混用 WSL 路径。
 - `user.md` 存在即启用多轮，空文件报错。首条指令原样下发，模拟用户只答追问，仅在有明确授权时才允许主动纠正。默认最多补答 5 次，在 `[tianluo]` 下配置正整数 `max_user_replies`。最后一次回复后仍等待 Target 处理。模拟用户的语义判断由模型完成，需抽查归档对话。
 
 ## 控制现有 Job
@@ -75,5 +97,7 @@ OpenCode 仅对只读请求遇到超时、断连、响应不完整或 HTTP 408/5
 Run 从准备和清理脚本的环境中移除所有已安装适配器声明的凭证变量，归档交付物时跳过 `.git` 和各适配器声明的私有目录。其他环境变量和本机文件仍可能被脚本访问。详见[适配器声明](adapters.md)。
 
 Judge 通过指定 Skill 在独立工作区读取 `eval-context.json`，把 `reward.json` 和 `reward-details.json` 写入 `output_dir`，由 Run 归档到 `verifier/`。业务判定以 Skill 给出的 `pass/fail` 为准。`reward` 为 0–1 有限数值。无输出、非法 JSON、判定或原因缺失均为评估异常。重评遇到无法核实的必要证据，可仅写 `insufficient-evidence.json`，含非空 `reason`。
+
+任务快照保留原始文件字节。为使宿主识别 YAML 文件头，Judge 工作区中的 `SKILL.md` 副本统一为 UTF-8 无 BOM 和 LF。评分 JSON 建议写入 UTF-8，读取时也兼容带 BOM 的 UTF-8 和 UTF-16。
 
 `FINISHED` 表示所有 Trial 已落盘。后台状态可能先更新为 `FINISHED` 再完成报告。仅在 `report_state=generated` 时发布报告路径。若同级未安装 `tianluo-eval-analysis`，状态为 `unavailable`，用户仍可独立调用 Analysis 生成报告。`error` 时查看 `analysis.log`。单独重分析不会启动会话。

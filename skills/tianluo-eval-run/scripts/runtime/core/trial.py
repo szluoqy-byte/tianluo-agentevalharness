@@ -60,7 +60,7 @@ class Trial:
                 "evidence_status": "unknown",
             },
         )
-        self.instruction = (task.path / "instruction.md").read_bytes().decode("utf-8")
+        self.instruction = (task.path / "instruction.md").read_bytes().decode("utf-8-sig")
         if self.mode == "rejudge" and (self.path / "target/instruction.json").exists():
             self.instruction = read(self.path / "target/instruction.json")["text"]
 

@@ -2,7 +2,18 @@
 
 一套由四个原生 Skill 组成的 Agent 评测工具。给定一组任务，Run 让 Target 执行指令，按需让模拟用户与它对话，再让独立的 Judge 加载指定评估 Skill。每次执行都保留原始记录、交付物、评分与报告。
 
-支持 OpenCode 和 Claude Code。已在 macOS、Python 3.11、OpenCode 1.17.8 和 Claude Code 2.1.353 上本机验证。运行脚本只用 Python 标准库，Run 需要 POSIX 文件锁和进程组。无需 Web 应用、数据库或 Harbor。Claw 适配尚未实现。
+支持 OpenCode 和 Claude Code，四个 Skill 仅依赖 Python 3.11+ 标准库。已在 macOS、Python 3.11、OpenCode 1.17.8 和 Claude Code 2.1.353 上本机验证。Windows 原生实现已补齐，实机验收见 [Windows 使用与验证](WINDOWS.md)。Claw 适配尚未实现。
+
+## Windows 快速开始
+
+在仓库根目录打开新的 PowerShell 窗口。下面两条命令检查 Python 版本和本地功能，默认不启用 CLI 集成和大批量用例。没有 `py` 启动器时，可使用已安装的 Python 3.11+，将 `py -3` 替换为 `python`。
+
+```powershell
+py -3 -X utf8 --version
+py -3 -X utf8 -B -m unittest discover -s tests
+```
+
+安装、更新、创建任务、查询与分析的 PowerShell 命令见 [Windows 操作手册](WINDOWS.md)。在已安装 Skill 的宿主会话中可直接说「用 tianluo-eval-run 运行 demo-eval，只跑一次」。天罗会自动识别当前平台。下文标为 `sh` 的示例适用于 macOS 和 Linux。
 
 | 目标 | 入口 | 是否调用真实模型 |
 |---|---|---|

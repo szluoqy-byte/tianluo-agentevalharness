@@ -10,7 +10,7 @@ def archive(t):
     target.mkdir(exist_ok=True)
     sid = t.state["sessions"]["target"]
     skipped = copy_files(t.cwd("target"), target / "artifacts", artifacts=True)
-    relative = str(target.relative_to(t.job))
+    relative = target.relative_to(t.job).as_posix()
     state = t.state
     reason = state.get("stop_reason", "error")
     write(
@@ -19,7 +19,7 @@ def archive(t):
     )
     write(target / "instruction.json", {"text": t.instruction})
     records = [
-        {"path": str(p.relative_to(t.job)), "format": p.suffix.lstrip(".") or "native"}
+        {"path": p.relative_to(t.job).as_posix(), "format": p.suffix.lstrip(".") or "native"}
         for p in sorted((target / "session").rglob("*"))
         if p.is_file()
     ]
@@ -80,7 +80,7 @@ def reuse(parent: Path, t):
     if copy_files(source, t.path / "target"):
         raise ValueError("原始证据包含无法归档的文件")
     t.result.update(
-        evidence_path=str((t.path / "target/evidence.json").relative_to(t.job)),
+        evidence_path=(t.path / "target/evidence.json").relative_to(t.job).as_posix(),
         reply_count=result.get("reply_count", 0),
         stop_reason=result.get("stop_reason"),
     )

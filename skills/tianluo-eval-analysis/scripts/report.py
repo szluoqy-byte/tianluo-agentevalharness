@@ -114,7 +114,7 @@ class Document:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>{self.title} · 天罗</title>
-<style>{CSS.read_text(encoding="utf-8")}</style></head>
+<style>{CSS.read_text(encoding="utf-8-sig")}</style></head>
 <body><main>{"".join(self.web)}</main></body></html>"""
         return "\n\n".join(self.md) + "\n", page + "\n"
 
@@ -122,6 +122,18 @@ class Document:
 def identity(job):
     name = job["job_id"]
     return f"{name}（配置模型 {job['model']}）" if job.get("model") else name
+
+
+def evidence_link(root, path, output):
+    if not path:
+        return None
+    try:
+        rel = Path(os.path.relpath(root / path, output)).as_posix()
+    except ValueError:
+        # A relative URL cannot span Windows drives or unrelated UNC shares.
+        # Keep the index locatable without disclosing an absolute path in a shared report.
+        return f"对照 Job 内的 {path}"
+    return ("证据索引", quote(rel, safe="/"))
 
 
 def describe_job(doc, job, root, output, label):
@@ -193,11 +205,7 @@ def describe_job(doc, job, root, output, label):
     rows = []
     for row in job["trials"]:
         state = (row["verdict"] or row["outcome"]) if row["phase"] == "TERMINAL" else row["phase"]
-        path = row["evidence_path"]
-        link = None
-        if path:
-            rel = Path(os.path.relpath(root / path, output)).as_posix()
-            link = ("证据索引", quote(rel, safe="/"))
+        link = evidence_link(root, row["evidence_path"], output)
         rows.append(
             [
                 row["task_id"],

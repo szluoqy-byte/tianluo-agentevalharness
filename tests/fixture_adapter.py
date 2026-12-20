@@ -32,7 +32,7 @@ class Fixture:
         return obj
 
     def record(self, **payload):
-        with self.log.open("a") as f:
+        with self.log.open("a", encoding="utf-8") as f:
             f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
     async def create_session(self, role, workspace, operation_id):
@@ -58,16 +58,16 @@ class Fixture:
         scenario = os.getenv("FIX_CASE")
         if role == "judge":
             output = workspace / "output"
-            ctx = json.loads((workspace / "eval-context.json").read_text())
+            ctx = json.loads((workspace / "eval-context.json").read_text(encoding="utf-8-sig"))
             assert Path(ctx["instruction_path"]).exists()
             assert Path(ctx["response_path"]).exists()
             if scenario == "missing":
-                (output / "insufficient-evidence.json").write_text('{"reason": "不能核实"}')
+                (output / "insufficient-evidence.json").write_text('{"reason": "不能核实"}', encoding="utf-8")
             else:
                 (output / "reward.json").write_text(
-                    '{"reward":true}' if scenario == "bad" else '{"reward":0.75}'
+                    '{"reward":true}' if scenario == "bad" else '{"reward":0.75}', encoding="utf-8"
                 )
-                (output / "reward-details.json").write_text('{"verdict":"pass","reason":"test"}')
+                (output / "reward-details.json").write_text('{"verdict":"pass","reason":"test"}', encoding="utf-8")
 
     async def poll(self, sid, workspace):
         record = self.sessions[sid]
@@ -91,7 +91,7 @@ class Fixture:
                 record["duplicate"] = True
                 return Event("turn_end", "1", "重复事件")
             text = "负责人是谁？" if i == 1 or case == "limit" else "已完成。"
-            (workspace / "answer.txt").write_text(text)
+            (workspace / "answer.txt").write_text(text, encoding="utf-8")
         else:
             text = "已评估"
         return Event("turn_end", str(i), text)
@@ -107,7 +107,7 @@ class Fixture:
         return True
 
     async def export(self, sid, workspace, dest):
-        (dest / "session.json").write_text(json.dumps({"id": sid}))
+        (dest / "session.json").write_text(json.dumps({"id": sid}), encoding="utf-8")
         return SessionExport(usage={"input": 12, "output": 7}, models=("fixture/observed",))
 
 

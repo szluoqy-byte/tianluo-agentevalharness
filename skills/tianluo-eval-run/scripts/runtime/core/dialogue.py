@@ -68,7 +68,7 @@ async def converse(trial):
     """One Target, zero or one simulator. No permission event ever goes to the model."""
     instruction = trial.instruction
     user_file = trial.task.path / "user.md"
-    definition = user_file.read_text(encoding="utf-8") if user_file.exists() else None
+    definition = user_file.read_text(encoding="utf-8-sig") if user_file.exists() else None
     state = trial.state
     history = state.setdefault("messages", [])
     replies = state.setdefault("replies", 0)

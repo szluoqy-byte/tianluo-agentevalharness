@@ -49,10 +49,19 @@ def stage(trial):
     work = trial.cwd("judge")
     work.mkdir(parents=True, exist_ok=True)
     skill = trial.adapter.skill_directory(work, task.eval_name)
-    shutil.copytree(task.eval_skill, skill, dirs_exist_ok=True)
+
+    def copy_skill(source, destination):
+        # Some host parsers expect "---" at byte zero. Keep raw bytes in the snapshot.
+        if Path(source) == task.eval_skill / "SKILL.md":
+            text = Path(source).read_text(encoding="utf-8-sig")
+            Path(destination).write_text(text, encoding="utf-8", newline="\n")
+        else:
+            shutil.copy2(source, destination)
+
+    shutil.copytree(task.eval_skill, skill, dirs_exist_ok=True, copy_function=copy_skill)
     evidence = work / "input"
     copy_files(trial.path / "target", evidence)
-    (evidence / "instruction.md").write_text(trial.instruction, encoding="utf-8")
+    (evidence / "instruction.md").write_text(trial.instruction, encoding="utf-8", newline="")
     output = work / "output"
     output.mkdir(exist_ok=True)
     if any(output.iterdir()):

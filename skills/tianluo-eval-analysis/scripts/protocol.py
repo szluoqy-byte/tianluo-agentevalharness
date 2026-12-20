@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import stat
 from datetime import datetime
 from pathlib import Path
 
@@ -57,8 +58,13 @@ def invalid_number(value):
 
 
 def safe(path):
-    if path.is_symlink():
-        raise ValueError(f"结果路径不能是符号链接 · {path}")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return path
+    # The Windows name-surrogate bit includes junctions, even on Python 3.11.
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) & 0x20000000:
+        raise ValueError(f"结果路径不能是符号链接或目录联接 · {path}")
     return path
 
 
@@ -66,8 +72,11 @@ def read(path):
     if not safe(path).is_file():
         raise ValueError(f"缺少标准结果文件 · {path}")
     try:
+        raw = path.read_bytes()
+        # PowerShell 5.1 can leave UTF-16LE with BOM in the Judge's original output.
+        encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
         data = json.loads(
-            path.read_text(encoding="utf-8"),
+            raw.decode(encoding),
             object_pairs_hook=unique,
             parse_constant=invalid_number,
         )
@@ -78,7 +87,13 @@ def read(path):
 
 
 def identifier(value):
-    return value.strip() and value not in {".", ".."} and not re.search(r"[/\\\x00-\x1f]", value)
+    stem = value.partition(".")[0].rstrip(" ").upper()
+    return (
+        bool(value.strip())
+        and not value.endswith((" ", "."))
+        and not re.search(r'[/\\:*?"<>|\x00-\x1f]', value)
+        and not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", stem)
+    )
 
 
 def load_metrics(trial):
@@ -174,6 +189,7 @@ def load_trial(trial, job_id, mode):
     # Only link to this Trial's own JSON index. Never follow an arbitrary path supplied by a model.
     link = data["evidence_path"]
     if link is not None:
+        link = link.replace("\\", "/")
         expected = Path("trials", trial.parent.name, trial.name, "target", "evidence.json")
         require(link == expected.as_posix(), path, "evidence_path")
         if not safe(safe(trial / "target") / "evidence.json").is_file():
@@ -257,10 +273,12 @@ def load_job(root):
         "planned / terminal",
     )
     tasks = {}
+    names = set()
     for task in manifest["tasks"]:
         check(task, "manifest.json", task_id=str, input_hash=str, eval_hash=str, snapshot_path=str)
         name = task["task_id"]
-        require(identifier(name) and name not in tasks, "manifest.json", "task_id")
+        require(identifier(name) and name.casefold() not in names, "manifest.json", "task_id")
+        names.add(name.casefold())
         tasks[name] = {k: task[k] for k in ("input_hash", "eval_hash")}
 
     # Use persisted results, not the potentially stale counters from status.json.
@@ -272,6 +290,7 @@ def load_job(root):
         for trial in task_dir.iterdir():
             if not safe(trial).is_dir() or not safe(trial / "result.json").exists():
                 continue
+            require(identifier(trial.name), trial, "trial_id")
             row = load_trial(trial, manifest["job_id"], config["mode"])
             key = row["task_id"], row["repeat_index"]
             require(

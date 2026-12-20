@@ -8,8 +8,11 @@ import sys
 from ipaddress import ip_address
 from pathlib import Path
 
+from . import windows_host
+
 _BINARIES = {"opencode", ".opencode"}
 _SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu"}
+_WINDOWS_WRAPPERS = _SHELLS | {"cmd", "powershell", "pwsh", "py", "pyw", "pymanager"}
 _PROCESS_ERRORS = (OSError, subprocess.SubprocessError, KeyError, IndexError, UnicodeError)
 
 
@@ -19,7 +22,7 @@ def _run(*command):
         env={"LC_ALL": "C"},
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=3,
     )
 
@@ -77,7 +80,7 @@ def _linux_listeners(proc):
         table = proc / "net" / name
         if name == "tcp6" and not table.exists():
             continue
-        with table.open() as rows:
+        with table.open(encoding="ascii") as rows:
             next(rows, None)
             for row in rows:
                 fields = row.split()
@@ -95,27 +98,39 @@ def _linux_listeners(proc):
     return listeners
 
 
-def _ancestor(target):
+def _posix_ancestors():
     pid = os.getppid()
     while pid > 1:
         uid, parent, command = _process(pid)
         if uid != os.geteuid():
             break
-        if pid == target or (target is None and command.name in _BINARIES):
+        yield pid, (uid, parent, command)
+        pid = parent
+
+
+def _ancestor(target):
+    windows = sys.platform == "win32"
+    ancestors = windows_host.ancestors() if windows else _posix_ancestors()
+    wrappers = _WINDOWS_WRAPPERS if windows else _SHELLS
+    for pid, identity in ancestors:
+        command = identity[2]
+        name = command.name.casefold().removesuffix(".exe") if windows else command.name
+        if pid == target or (target is None and name in _BINARIES):
             # The official npm launcher also caches a native binary at bin/.opencode.
             if (
-                command.name not in _BINARIES
+                name not in _BINARIES
                 or not command.is_absolute()
                 or not command.is_file()
                 or not os.access(command, os.X_OK)
             ):
                 raise ValueError("无法确认 OpenCode 宿主可执行文件")
-            return pid, (uid, parent, command)
-        # Embedded TUI workers can omit both markers. Only cross shell wrappers
+            return pid, identity
+        # Embedded TUI workers can omit both markers. Only cross known launchers
         # in that case, never infer an active host from PATH or a project directory.
-        if target is None and command.name not in _SHELLS:
-            break
-        pid = parent
+        if target is None and name not in wrappers:
+            # Windows venv launchers can remain between py.exe and the interpreter.
+            if not (windows and sys.prefix != sys.base_prefix and command == Path(sys.executable)):
+                break
     raise ValueError("OPENCODE_PID 与当前用户的 OpenCode 祖先进程不匹配")
 
 
@@ -139,11 +154,14 @@ def resolve_host() -> tuple[str, str | None]:
         target = int(raw)
     try:
         pid, identity = _ancestor(target)
-        if sys.platform == "darwin":
+        if sys.platform == "win32":
+            listeners = windows_host.listeners(pid)
+        elif sys.platform == "darwin":
             listeners = _mac_listeners(pid)
         else:
             listeners = _linux_listeners(Path("/proc") / str(pid))
-        if _process(pid) != identity:
+        check = windows_host.identity if sys.platform == "win32" else _process
+        if check(pid) != identity:
             raise ValueError("OpenCode 宿主发生变化")
     except _PROCESS_ERRORS as exc:
         raise ValueError("无法核实 OpenCode 宿主进程或监听地址") from exc

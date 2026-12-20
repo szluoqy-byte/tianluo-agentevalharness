@@ -25,7 +25,7 @@ def publish(data, job, candidate):
         version = reports / f"{kind}-{stamp}-{stage.name[-8:]}"
         destination = reports
         if kind != "reanalysis" or any(
-            (reports / n).exists() or (reports / n).is_symlink() for n in names.values()
+            safe(reports / n).exists() for n in names.values()
         ):
             destination = version
 
@@ -37,7 +37,7 @@ def publish(data, job, candidate):
                 ("html", page),
                 ("summary", summary + "\n"),
             ):
-                with (stage / names[name]).open("w", encoding="utf-8") as stream:
+                with (stage / names[name]).open("w", encoding="utf-8", newline="\n") as stream:
                     stream.write(content)
                     stream.flush()
                     os.fsync(stream.fileno())
@@ -46,14 +46,19 @@ def publish(data, job, candidate):
         # Publish the original filenames exactly once, even with simultaneous readers/writers.
         # summary.json is the completion marker. Never replace another invocation's files.
         if destination == reports:
-            linked = []
+            published = []
             try:
                 for name in ("html", "markdown", "summary"):
                     target = reports / names[name]
-                    os.link(stage / names[name], target)
-                    linked.append(target)
+                    source = stage / names[name]
+                    if os.name == "nt":
+                        # Windows rename fails on a collision and works without hard links.
+                        source.rename(target)
+                    else:
+                        os.link(source, target)
+                    published.append(target)
             except OSError as exc:
-                for target in linked:
+                for target in published:
                     target.unlink()
                 if not isinstance(exc, FileExistsError):
                     raise
@@ -72,8 +77,8 @@ def main():
     parser.add_argument("--compare", type=Path, help="可选的对照 Job 目录，变化按对照减基线计算")
     args = parser.parse_args()
     try:
-        job = args.job.expanduser().resolve(strict=True)
-        candidate = args.compare.expanduser().resolve(strict=True) if args.compare else None
+        job = safe(args.job.expanduser()).resolve(strict=True)
+        candidate = safe(args.compare.expanduser()).resolve(strict=True) if args.compare else None
         data = summarize(load_job(job))
         if candidate:
             data = compare(data, summarize(load_job(candidate)))
@@ -86,4 +91,6 @@ def main():
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

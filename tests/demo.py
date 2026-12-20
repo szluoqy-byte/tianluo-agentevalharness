@@ -41,11 +41,11 @@ def interrupt_and_resume(cmd, tmp):
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
                     for status in jobs.glob("*/status.json"):
-                        info = json.loads(status.read_text())
+                        info = json.loads(status.read_text(encoding="utf-8-sig"))
                         if info.get("worker_pid") != process.pid or info["state"] != "RUNNING":
                             continue
                         checkpoint = status.parent / "trials/ticket-002/trial-001/checkpoint.json"
-                        if checkpoint.exists() and "user" in json.loads(checkpoint.read_text()).get(
+                        if checkpoint.exists() and "user" in json.loads(checkpoint.read_text(encoding="utf-8-sig")).get(
                             "sent", {}
                         ):
                             job = status.parent
@@ -64,7 +64,7 @@ def interrupt_and_resume(cmd, tmp):
         resumed = subprocess.run(
             [*cmd[:2], "resume", "--job", str(job), "--foreground"],
             cwd=tmp,
-            text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
             timeout=75,
@@ -85,8 +85,8 @@ def main():
     )
     args = parser.parse_args()
     workspace = args.workspace.resolve(strict=True)
-    if not shutil.which("opencode") or not shutil.which("python3.11"):
-        parser.error("请先在 PATH 中提供 opencode v1 和 python3.11")
+    if not shutil.which("opencode") or not shutil.which(opencode_fixture.PYTHON.split()[0]):
+        parser.error("请先在 PATH 中提供 OpenCode v1 和 Python 3.11+")
     if args.count < 1:
         parser.error("至少需要 1 个任务")
 
@@ -112,14 +112,14 @@ def main():
         if args.restart_worker:
             job = interrupt_and_resume(cmd, tmp)
         else:
-            started = subprocess.run(cmd, cwd=tmp, text=True, capture_output=True, check=False)
+            started = subprocess.run(cmd, cwd=tmp, encoding="utf-8", capture_output=True, check=False)
             if started.returncode:
                 sys.exit(started.stderr or started.stdout)
             job = Path(json.loads(started.stdout)["job_dir"])
         print(f"OpenCode 离线演示 · {job}", flush=True)
         deadline = time.monotonic() + max(90, 5 * args.count)
         while True:
-            state = json.loads((job / "status.json").read_text())
+            state = json.loads((job / "status.json").read_text(encoding="utf-8-sig"))
             if state["state"] in ("FAILED", "RECOVERY_REQUIRED", "CANCELLED"):
                 sys.exit(str(state))
             if state["state"] == "FINISHED" and state["report_state"] != "pending":
@@ -135,7 +135,7 @@ def main():
 def verify_archive(job, count, restarted):
     if restarted:
         trial = job / "trials/ticket-002/trial-001"
-        record = json.loads((trial / "user/session/session.json").read_text())
+        record = json.loads((trial / "user/session/session.json").read_text(encoding="utf-8-sig"))
         prompts = [
             part["text"]
             for msg in record["messages"]
@@ -143,26 +143,28 @@ def verify_archive(job, count, restarted):
             for part in msg["parts"]
             if part.get("type") == "text" and part["text"].startswith("TL_USER")
         ]
-        dialogue = json.loads((trial / "target/conversation.json").read_text())
+        dialogue = json.loads((trial / "target/conversation.json").read_text(encoding="utf-8-sig"))
         if sum(map(is_initial_turn, prompts)) != 1 or dialogue["reply_count"] != 1:
             sys.exit("模拟用户的初始请求或答复次数不符合预期")
         print("已在模拟用户等待回复时中断并恢复，首轮请求仅发送一次。")
-    summary = json.loads((job / "reports/summary.json").read_text())
+    summary = json.loads((job / "reports/summary.json").read_text(encoding="utf-8-sig"))
     print(f"已归档 {summary['terminal']} 条，通过 {summary['passed']} 条")
     print(job / "reports/report.html")
     if summary["passed"] != count:
         sys.exit("本地样例有未通过项，详见报告。")
     if count >= 3:
         trial = job / "trials/notice-003/trial-001"
-        facts = json.loads((trial / "verifier/notice-checks.json").read_text())
-        details = json.loads((trial / "verifier/reward-details.json").read_text())
+        facts = json.loads((trial / "verifier/notice-checks.json").read_text(encoding="utf-8-sig"))
+        details = json.loads((trial / "verifier/reward-details.json").read_text(encoding="utf-8-sig"))
         if (
             not all(facts["checks"].values())
-            or facts["text"] != (trial / "target/artifacts/notice.txt").read_text().strip()
+            or facts["text"] != (trial / "target/artifacts/notice.txt").read_text(encoding="utf-8-sig").strip()
             or details["semantic"] != {"reschedule": True, "next_step": True}
         ):
             sys.exit("混合评分与短信交付物不一致")
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     main()

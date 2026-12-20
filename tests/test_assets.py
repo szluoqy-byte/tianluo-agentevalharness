@@ -29,10 +29,10 @@ class AssetContractTests(unittest.TestCase):
 
     def run_cli(self, *args, stdin=None, code=0):
         result = subprocess.run(
-            [sys.executable, "-I", *args],
+            [sys.executable, "-I", "-X", "utf8=0", *args],
             cwd=self.work,
             input=json.dumps(stdin, ensure_ascii=False) if stdin is not None else "",
-            text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
             timeout=20,
@@ -74,12 +74,74 @@ class AssetContractTests(unittest.TestCase):
         shutil.rmtree(self.work / "review")
         owner, total = load_tasks(self.dataset)
         self.assertEqual([owner, total], load_tasks(self.dataset / "tasks"))
-        self.assertEqual(cases[0]["instruction"], (total.path / "instruction.md").read_text())
+        self.assertEqual(
+            cases[0]["instruction"].encode(), (total.path / "instruction.md").read_bytes()
+        )
         self.assertFalse((total.path / "user.md").exists())
         self.assertNotEqual(owner.eval_name, total.eval_name)
-        self.assertIn(cases[1]["rubric"], (owner.eval_skill / "SKILL.md").read_text())
+        self.assertIn(cases[1]["rubric"], (owner.eval_skill / "SKILL.md").read_text(encoding="utf-8"))
         self.assertEqual(3, owner.max_user_replies)
-        self.assertEqual(cases[1]["user"], (owner.path / "user.md").read_text())
+        self.assertEqual(cases[1]["user"], (owner.path / "user.md").read_text(encoding="utf-8"))
+
+    def test_windows_input_files_and_exact_instruction_bytes(self):
+        case = {"task_id": "工单 甲", "instruction": "第一行\r\n第二行\n", "rubric": "中文规则"}
+        source = self.work / "任务 列表.json"
+        for encoding in ("utf-8-sig", "utf-16"):
+            dataset = self.work / encoding
+            source.write_bytes(json.dumps([case], ensure_ascii=False).encode(encoding))
+            self.run_cli(self.creator, "--input", source, "--out", dataset)
+            self.assertTrue(self.review(dataset)["ok"])
+            (item,) = load_tasks(dataset)
+            self.assertEqual(item.task_id, case["task_id"])
+            self.assertEqual(
+                (item.path / "instruction.md").read_bytes(), case["instruction"].encode()
+            )
+            self.assertNotIn(b"\r", (item.path / "task.toml").read_bytes())
+
+    def test_portable_task_ids_and_device_names(self):
+        case = {"task_id": "ok", "instruction": "question", "rubric": "rule"}
+        folder = self.ticket()
+        other = self.work / "generated"
+        for name in ("NUL.txt", "aUx", "LPT².md", "com1", "abc:ads", "abc.", "abc ", "abc?"):
+            with self.subTest(name=name):
+                self.run_cli(self.creator, "--out", other, stdin=[dict(case, task_id=name)], code=2)
+                self.assertFalse(other.exists())
+                (folder / "task.toml").write_text(f'[tianluo]\ntask_id="{name}"', encoding="utf-8")
+                self.assert_invalid()
+        self.run_cli(self.creator, "--out", other, stdin=[case, dict(case, task_id="OK")], code=2)
+        (folder / "task.toml").write_text('[tianluo]\ntask_id="ok"', encoding="utf-8")
+        second = shutil.copytree(folder, folder.parent / "second")
+        (second / "task.toml").write_text('[tianluo]\ntask_id="OK"', encoding="utf-8")
+        self.assert_invalid()
+
+    def test_windows_script_selection_and_snapshot(self):
+        folder = self.ticket()
+        scripts = folder / "environment"
+        scripts.mkdir()
+        (scripts / "prepare.ps1").write_bytes("throw '禁止运行'\r\n".encode("utf-8-sig"))
+        (scripts / "cleanup.py").write_text("raise AssertionError()", encoding="utf-8")
+        self.assertTrue(self.review(self.dataset)["ok"])
+        (original,) = load_tasks(self.dataset)
+        self.assertEqual(original.prepare, scripts / "prepare.ps1")
+        self.assertEqual(original.cleanup, scripts / "cleanup.py")
+        (scripts / "prepare.sh").touch()
+        self.assert_invalid()
+        config = (
+            "[tianluo]\r\neval_skill='tests\\eval-skill'\r\n"
+            "[tianluo.environment]\r\nprepare='environment\\prepare.ps1'\r\n"
+        )
+        (folder / "task.toml").write_bytes(config.encode("utf-8-sig"))
+        for path in (folder / "instruction.md", folder / "user.md", original.eval_skill / "SKILL.md"):
+            text = path.read_text(encoding="utf-8-sig")
+            path.write_bytes(text.replace("\n", "\r\n").encode("utf-8-sig"))
+        self.assertTrue(self.review(self.dataset)["ok"])
+        (source,) = load_tasks(self.dataset)
+        frozen = self.work / "快照"
+        (copy,) = snapshot_tasks(self.dataset, frozen)
+        self.assertEqual(source.input_hash, copy.input_hash)
+        self.assertEqual(source.eval_hash, copy.eval_hash)
+        self.assertEqual(copy.prepare.read_bytes(), original.prepare.read_bytes())
+        self.assertNotIn(b"\\", (frozen / ".tianluo-files.json").read_bytes())
 
     def test_generation_no_partial_write_or_overwrite(self):
         valid = {"task_id": "first", "instruction": "问题", "rubric": "判定依据"}
@@ -103,13 +165,16 @@ class AssetContractTests(unittest.TestCase):
         (folder / "tests/eval-skill").rename(grading)
         scripts = shared / "environment/scripts"
         scripts.mkdir(parents=True)
-        (scripts / "setup.py").write_text("raise AssertionError('must not execute')\n")
-        (scripts / "cleanup.sh").write_text("exit 1\n")
+        (scripts / "setup.py").write_text(
+            "raise AssertionError('must not execute')\n", encoding="utf-8"
+        )
+        (scripts / "cleanup.sh").write_text("exit 1\n", encoding="utf-8")
         (folder / "task.toml").write_text(
             '[tianluo]\neval_skill="../../shared/eval-skills/ticket"\n'
             "[tianluo.environment]\ntimeout_sec=21.5\n"
             'prepare="../../shared/environment/scripts/setup.py"\n'
-            'cleanup="../../shared/environment/scripts/cleanup.sh"\n'
+            'cleanup="../../shared/environment/scripts/cleanup.sh"\n',
+            encoding="utf-8",
         )
         self.assertTrue(self.review(self.dataset)["ok"])
         (original,) = load_tasks(self.dataset)
@@ -129,19 +194,20 @@ class AssetContractTests(unittest.TestCase):
         self.assertEqual(frozen / "shared/environment/scripts/cleanup.sh", task.cleanup)
         self.assertEqual(original.input_hash, task.input_hash)
         self.assertEqual(original.eval_hash, task.eval_hash)
-        (grading / "SKILL.md").write_text((grading / "SKILL.md").read_text() + "\n新规则")
+        entry = grading / "SKILL.md"
+        entry.write_text(entry.read_text(encoding="utf-8") + "\n新规则", encoding="utf-8")
         (updated,) = load_tasks(self.dataset)
         self.assertNotEqual(task.eval_hash, updated.eval_hash)
         self.assertEqual(task.input_hash, updated.input_hash)
-        (folder / "user.md").write_text("新的用户原则")
+        (folder / "user.md").write_text("新的用户原则", encoding="utf-8")
         self.assertNotEqual(task.input_hash, load_tasks(self.dataset)[0].input_hash)
         self.assertEqual(task, load_tasks(frozen)[0])
-        files = json.loads((frozen / ".tianluo-files.json").read_text())
+        files = json.loads((frozen / ".tianluo-files.json").read_text(encoding="utf-8"))
         self.assertEqual(
             hashlib.sha256(task.cleanup.read_bytes()).hexdigest(),
             files["shared/environment/scripts/cleanup.sh"],
         )
-        task.prepare.write_text("changed")
+        task.prepare.write_text("changed", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "快照"):
             load_tasks(frozen)
 
@@ -149,11 +215,11 @@ class AssetContractTests(unittest.TestCase):
         folder = self.ticket()
         bad = folder.parent / "bad"
         bad.mkdir()
-        (bad / "instruction.md").write_text("只有初始指令")
+        (bad / "instruction.md").write_text("只有初始指令", encoding="utf-8")
         self.assert_invalid()
         shutil.rmtree(bad)
         shutil.copytree(folder, bad)
-        (bad / "task.toml").write_text('[tianluo]\ntask_id="ticket-001"')
+        (bad / "task.toml").write_text('[tianluo]\ntask_id="ticket-001"', encoding="utf-8")
         self.assert_invalid()
         shutil.rmtree(folder)
         shutil.rmtree(bad)
@@ -163,7 +229,7 @@ class AssetContractTests(unittest.TestCase):
         folder = self.ticket()
         prepare = folder / "environment/prepare.sh"
         prepare.parent.mkdir()
-        prepare.write_text("exit 0")
+        prepare.write_text("exit 0", encoding="utf-8")
         self.assertEqual(prepare, load_tasks(self.dataset)[0].prepare)
         for bad in (
             '[tianluo]\neval_skill="no-such-evaluator"',
@@ -177,20 +243,46 @@ class AssetContractTests(unittest.TestCase):
             "bad TOML",
         ):
             with self.subTest(config=bad):
-                (folder / "task.toml").write_text(bad)
+                (folder / "task.toml").write_text(bad, encoding="utf-8")
                 self.assert_invalid()
 
-    def test_traversal_and_nested_symlinks(self):
+    def test_traversal_and_windows_path_syntax(self):
         folder = self.ticket()
         out = self.work / "outside"
         shutil.copytree(folder / "tests/eval-skill", out)
-        for bad in (str(out), "../../../outside"):
-            (folder / "task.toml").write_text(f'[tianluo]\neval_skill="{bad}"')
+        for bad in (
+            str(out), "../../../outside", r"..\..\..\outside", r"C:\windows",
+            r"C:relative", r"\root", r"\\server\share", r"\\?\C:\windows", "dir:file",
+        ):
+            (folder / "task.toml").write_text(f"[tianluo]\neval_skill='{bad}'", encoding="utf-8")
             self.assert_invalid()
-        (folder / "task.toml").write_text("")
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions")
+    def test_windows_junction_cannot_escape_dataset(self):
+        folder = self.ticket()
+        (self.work / "outside").mkdir()
+        link = folder / "environment"
+        subprocess.run(
+            ["cmd.exe", "/d", "/c", "mklink", "/J", "environment", r"..\..\..\outside"],
+            cwd=folder, check=True, capture_output=True,
+        )
+        try:
+            self.assert_invalid()
+        finally:
+            link.rmdir()
+
+    def test_nested_symlinks(self):
+        folder = self.ticket()
+        out = self.work / "outside"
+        shutil.copytree(folder / "tests/eval-skill", out)
         link = folder / "tests/eval-skill/scripts"
         for target in (out, folder, self.work / "missing"):
-            link.symlink_to(target, target_is_directory=True)
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("Windows symbolic link privilege unavailable")
+                raise
             self.assert_invalid()
             with self.assertRaises(ValueError):
                 snapshot_tasks(self.dataset, self.work / "frozen")
@@ -216,10 +308,11 @@ class AssetContractTests(unittest.TestCase):
             "missing header",
             "---\nname: case\n---\nbody",
             "---\nname: ../bad\ndescription: ok\n---\nbody",
+            "---\nname: con\ndescription: ok\n---\nbody",
         ):
-            entry.write_text(bad)
+            entry.write_text(bad, encoding="utf-8")
             self.assert_invalid()
-        entry.write_text("---\nname: grade-test\ndescription: ok\n---\n凭感觉评分")
+        entry.write_text("---\nname: grade-test\ndescription: ok\n---\n凭感觉评分", encoding="utf-8")
         result = self.review(self.dataset)
         self.assertTrue(result["ok"])
         self.assertTrue(
@@ -246,16 +339,18 @@ class AssetContractTests(unittest.TestCase):
             context.write_text(
                 json.dumps(
                     {"mode": "full", "response_path": str(response), "output_dir": str(output)}
-                )
+                ),
+                encoding="utf-8",
             )
-            response.write_text(json.dumps({"text": value}))
+            response.write_text(json.dumps({"text": value}), encoding="utf-8")
             self.run_cli(script, context)
             self.assertEqual(
-                int(index < 2), json.loads((output / "reward.json").read_text())["reward"]
+                int(index < 2),
+                json.loads((output / "reward.json").read_text(encoding="utf-8"))["reward"],
             )
             self.assertEqual(
                 "pass" if index < 2 else "fail",
-                json.loads((output / "reward-details.json").read_text())["verdict"],
+                json.loads((output / "reward-details.json").read_text(encoding="utf-8"))["verdict"],
             )
 
 

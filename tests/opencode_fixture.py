@@ -6,7 +6,7 @@ import secrets
 import shutil
 import socket
 import subprocess
-import tempfile
+import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager
@@ -15,10 +15,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from cli_environment import PYTHON, isolated_environment, temporary_project
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/tianluo-eval-run/scripts"))
+from runtime.processes import detached, stop_tree
+
 HOST_PROMPT = "TL_HOST_START_TICKET"
-HOST_COMMAND = "python3.11 .opencode/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
-CHECK = 'python3.11 .opencode/skills/grade-sum/scripts/check.py "$PWD/eval-context.json"'
-EXTRACT = 'python3.11 .opencode/skills/grade-notice/scripts/extract.py "$PWD/eval-context.json"'
+HOST_COMMAND = f"{PYTHON} .opencode/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
+CHECK = f"{PYTHON} .opencode/skills/grade-sum/scripts/check.py eval-context.json"
+EXTRACT = f"{PYTHON} .opencode/skills/grade-notice/scripts/extract.py eval-context.json"
 NOTICE = (
     "您好，订单 A102 的取货时间由今天 14:00 延至 16:00。"
     "给您带来不便，十分抱歉。如新时间不便，请回复短信另约。"
@@ -202,7 +207,7 @@ class ScriptedModel(BaseHTTPRequestHandler):
 @contextmanager
 def local_opencode(*, native=False, embedded=False):
     with ExitStack() as stack:
-        root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        root = Path(stack.enter_context(temporary_project())).resolve()
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel))
         server.requests = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -217,8 +222,8 @@ def local_opencode(*, native=False, embedded=False):
                 "bash": {
                     "*": "ask",
                     HOST_COMMAND: "allow",
-                    "python3.11 .opencode/skills/grade-sum/scripts/check.py *": "allow",
-                    "python3.11 .opencode/skills/grade-notice/scripts/extract.py *": "allow",
+                    CHECK: "allow",
+                    EXTRACT: "allow",
                 }
             },
             "enabled_providers": ["test"],
@@ -236,8 +241,7 @@ def local_opencode(*, native=False, embedded=False):
         }
         password = secrets.token_hex(16)
         env = {
-            "HOME": str(root),
-            "PATH": os.environ["PATH"],
+            **isolated_environment(root),
             "XDG_CACHE_HOME": str(root / "cache"),
             "XDG_DATA_HOME": str(root / "data"),
             "XDG_CONFIG_HOME": str(root / "config"),
@@ -269,19 +273,22 @@ def local_opencode(*, native=False, embedded=False):
             str(port),
             "--pure",
         ]
-        process = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.DEVNULL)
+        process = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.DEVNULL, **detached())
 
         def cleanup():
-            process.terminate()
+            if process.poll() is not None:
+                return
             try:
+                stop_tree(process.pid)
                 process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
                 process.kill()
                 process.wait()
 
         stack.callback(cleanup)
-        if native:
-            stack.enter_context(patch.dict(os.environ, env, clear=True))
+        # Keep the runner as isolated as the fixture server, also in demo.py.
+        env["TL_LARGE_TESTS"] = os.getenv("TL_LARGE_TESTS", "0")
+        stack.enter_context(patch.dict(os.environ, env, clear=True))
         stack.enter_context(
             patch.dict(
                 os.environ,

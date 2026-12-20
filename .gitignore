@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .coverage
 .DS_Store
+[Tt]humbs.db
+[Dd]esktop.ini
 /jobs/
 /.opencode/tianluo-backups/
 /.claude/tianluo-backups/

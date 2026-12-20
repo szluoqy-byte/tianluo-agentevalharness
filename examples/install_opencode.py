@@ -2,6 +2,7 @@
 
 import argparse
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -11,29 +12,50 @@ ENTRIES = {"design": "create", "review": "validate", "run": "run", "analysis": "
 PROJECT_DIRS = {"OpenCode": ".opencode", "Claude Code": ".claude"}
 
 
+def linked(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    # Windows name-surrogate reparse points include directory junctions.
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
+
+
 def check_directory(path):
-    if path.is_symlink() or (path.exists() and not path.is_dir()):
-        raise ValueError(f"请先处理符号链接或同名文件，未写入 {path}")
+    if linked(path) or (path.exists() and not path.is_dir()):
+        raise ValueError(f"请先处理符号链接、目录联接或同名文件，未写入 {path}")
 
 
 def contents(root):
     """Compare file contents, ignoring interpreter and desktop artifacts."""
     files = {}
-    for item in root.rglob("*"):
-        rel = item.relative_to(root)
-        if "__pycache__" in rel.parts or item.name == ".DS_Store" or item.suffix in {".pyc", ".pyo"}:
-            continue
-        if item.is_symlink() or not (item.is_file() or item.is_dir()):
-            raise ValueError(f"不复制符号链接或特殊文件 {item}")
-        if item.name == ".env" or item.name.startswith(".env."):
-            raise ValueError(f"请将本地环境配置放在 Skill 目录之外 {item}")
-        if item.is_file():
-            files[rel] = item.read_bytes()
+    pending = [root]
+    while pending:
+        seen = set()
+        for item in pending.pop().iterdir():
+            name = item.name.casefold()
+            if linked(item):
+                raise ValueError(f"不复制符号链接或目录联接 {item}")
+            if name in {"__pycache__", ".ds_store", "desktop.ini", "thumbs.db"} or name.endswith(
+                (".pyc", ".pyo")
+            ):
+                continue
+            if name in seen:
+                raise ValueError(f"同一目录下存在大小写冲突 {item}")
+            seen.add(name)
+            if name == ".env" or name.startswith(".env."):
+                raise ValueError(f"请将本地环境配置放在 Skill 目录之外 {item}")
+            if item.is_dir():
+                pending.append(item)
+            elif item.is_file():
+                files[item.relative_to(root)] = item.read_bytes()
+            else:
+                raise ValueError(f"不复制特殊文件 {item}")
     return files
 
 
 def matches_name(files, name):
-    header = files.get(Path("SKILL.md"), b"").splitlines()
+    header = files.get(Path("SKILL.md"), b"").removeprefix(b"\xef\xbb\xbf").splitlines()
     return (
         header[:1] == [b"---"]
         and b"---" in header[1:]
@@ -47,6 +69,7 @@ def install(project, roles, check=False, update=False, *, platform="OpenCode"):
     base = project / PROJECT_DIRS[platform]
     dest = base / "skills"
     backups = base / "tianluo-backups"
+    check_directory(SOURCE)
     check_directory(base)
     check_directory(dest)
     print(f"目标目录  {dest}")
@@ -108,11 +131,11 @@ def install(project, roles, check=False, update=False, *, platform="OpenCode"):
                 previous = backup / target.name
                 target.rename(previous)
             try:
-                if target.exists() or target.is_symlink():
+                if target.exists() or linked(target):
                     raise ValueError(f"目标已被其他进程创建 {target}")
                 (Path(tmp) / target.name).rename(target)
             except BaseException:
-                if previous and not target.exists() and not target.is_symlink():
+                if previous and not target.exists() and not linked(target):
                     previous.rename(target)
                 raise
             print(f"已{'更新' if replacing else '安装'}    {target.name}")
@@ -120,6 +143,8 @@ def install(project, roles, check=False, update=False, *, platform="OpenCode"):
 
 
 def main(platform="OpenCode"):
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description=f"将天罗 Skill 复制到指定 {platform} 项目，无需模型")
     parser.add_argument("--project", required=True, help="已有的项目目录")
     parser.add_argument("--only", choices=ENTRIES, nargs="+", default=tuple(ENTRIES), help="仅处理所列 Skill")
@@ -130,8 +155,9 @@ def main(platform="OpenCode"):
     if not args.project.strip():
         parser.error("项目目录不能为空")
     try:
-        project = Path(args.project).expanduser().resolve()
-        return install(project, args.only, args.check, args.update, platform=platform)
+        project = Path(args.project).expanduser()
+        check_directory(project)
+        return install(project.resolve(), args.only, args.check, args.update, platform=platform)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

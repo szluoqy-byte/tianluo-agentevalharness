@@ -1,6 +1,6 @@
 # 连接 Claude Code
 
-适用于本地 Claude Code CLI、Python 3.11+ 和支持 POSIX 进程组的环境。使用 Claude Code 自己的模型和认证。不会读取 OpenCode 的模型配置，也不需要启动 OpenCode 服务。
+适用于 Windows、macOS 和 Linux 上的本地 Claude Code CLI 和 Python 3.11+。使用 Claude Code 自己的模型和认证。不会读取 OpenCode 的模型配置，也不需要启动 OpenCode 服务。
 
 ## 准备
 
@@ -10,13 +10,24 @@
 
 ## 在 Claude Code 会话内直接运行
 
-用自然语言请求 Run 运行指定的数据集即可。Bash 工具会继承宿主上下文。Run 识别 `CLAUDECODE=1` 或 `CLAUDE_CODE_SESSION_ID`，优先使用宿主提供的 `CLAUDE_CODE_EXECPATH` 绝对路径，缺失时查找 PATH 上的 `claude`。角色子进程沿用模型与认证环境，移除控制会话的 ID 和私有通信通道。两个运行态同时匹配时会停止。
+用自然语言请求 Run 运行指定的数据集即可。在当前会话的 PowerShell 或 Bash 工具中保留宿主上下文。Run 识别 `CLAUDECODE=1` 或 `CLAUDE_CODE_SESSION_ID`，优先使用宿主提供的 `CLAUDE_CODE_EXECPATH` 绝对路径，缺失时查找 PATH 上的 `claude`。角色子进程沿用模型与认证环境，移除控制会话的 ID 和私有通信通道。两个运行态同时匹配时会停止。
 
 ## 可选的普通终端入口
 
 从宿主外部运行时，可以设置 `TL_CLAUDE_CODE_BIN` 为可执行文件名或绝对路径。该显式指定优先于自动查找。仅在 PATH 上安装 CLI 不会触发自动选择。
 
 以下示例从目标项目运行。把 `DATASET` 换成要评测的数据集路径。建议先用 Review 确认任务数量。`start` 可能产生模型费用，`--repeat 1` 会让数据集里的每条任务各执行一次。
+
+Windows 推荐使用原生 `claude.exe`。若要使用 Bash 工具，按[官方安装说明](https://code.claude.com/docs/en/setup)准备 Git for Windows。以下示例在新的 PowerShell 窗口执行，手动变量只在当前进程及子进程中生效。若后续要测试自动识别，先关闭此窗口。
+
+```powershell
+$Dataset = Join-Path $PWD.Path 'demo-eval'
+$Run = Join-Path $PWD.Path '.claude\skills\tianluo-eval-run\scripts\run.py'
+$env:TL_CLAUDE_CODE_BIN = (Get-Command claude -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+py -3 -X utf8 $Run start --workspace $PWD.Path --tasks $Dataset --foreground --target-concurrency 1 --judge-concurrency 1 --repeat 1
+```
+
+macOS 和 Linux 使用以下命令。
 
 ```sh
 DATASET="$PWD/demo-eval"

@@ -130,12 +130,12 @@ class NativeOpenCode(unittest.TestCase):
                 check=True, capture_output=True, timeout=10,
             )
             shutil.copytree(ROOT / "examples/ticket", work / "ticket")
-            args = ["opencode", "run", "--pure", "--format", "json"]
+            args = [shutil.which("opencode"), "run", "--pure", "--format", "json"]
             env = {k: v for k, v in os.environ.items() if not k.startswith("TL_")}
             if not embedded:
                 args.extend(["--attach", os.environ["TL_OPENCODE_URL"], "--dir", str(work)])
             proc = subprocess.run(
-                [*args, HOST_PROMPT], cwd=work, env=env, text=True, capture_output=True, timeout=40
+                [*args, HOST_PROMPT], cwd=work, env=env, encoding="utf-8", capture_output=True, timeout=40
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             events = [json.loads(row) for row in proc.stdout.splitlines() if row.startswith("{")]
@@ -147,19 +147,19 @@ class NativeOpenCode(unittest.TestCase):
             self.assertIn("job_dir", output, output[:600])
             job = Path(json.loads(output)["job_dir"])
             self.assertEqual(job.parent, work / "jobs")
-            manifest = json.loads((job / "manifest.json").read_text())
+            manifest = json.loads((job / "manifest.json").read_text(encoding="utf-8-sig"))
             self.assertEqual(manifest["runtime_type"], "opencode")
             self.assertEqual(manifest["model_config"].get("transport") == "managed", embedded)
             deadline = time.monotonic() + 45
             while True:
-                status = json.loads((job / "status.json").read_text())
+                status = json.loads((job / "status.json").read_text(encoding="utf-8-sig"))
                 if status["report_state"] != "pending":
                     break
                 if status["state"] == "RECOVERY_REQUIRED" or time.monotonic() > deadline:
                     self.fail(str(status))
                 time.sleep(0.1)
             self.assertEqual(status["report_state"], "generated")
-            summary = json.loads((job / "reports/summary.json").read_text())
+            summary = json.loads((job / "reports/summary.json").read_text(encoding="utf-8-sig"))
             self.assertEqual(summary["passed"], 1, summary["trials"][0].get("error"))
             self.assertEqual(set(summary["actual_models"]), {"target", "user", "judge"})
             self.assertTrue(requests)
@@ -197,7 +197,7 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.text, "answer: second")
         self.assertTrue(await self.adapter.stop(sid, self.work))
         await self.adapter.export(sid, self.work, self.work / "archive")
-        record = json.loads((self.work / "archive/session.json").read_text())
+        record = json.loads((self.work / "archive/session.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(len(record["messages"]), 4)
         self.assertEqual(record["session"]["id"], sid)
 
@@ -245,7 +245,7 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
             timeout=60,
             capture_output=True,
             check=False,
-            text=True,
+            encoding="utf-8",
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return Path(json.loads(result.stdout)["job_dir"])
@@ -253,20 +253,20 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
     def test_cli_ticket(self):
         job = self.run_job(ROOT / "examples/ticket")
         (trial,) = (job / "trials/ticket-001").iterdir()
-        score = json.loads((trial / "result.json").read_text())
+        score = json.loads((trial / "result.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(score.get("verdict"), "pass", score)
-        manifest = json.loads((job / "manifest.json").read_text())
+        manifest = json.loads((job / "manifest.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(manifest["runtime_version"], self.adapter.runtime_version)
         self.assertEqual(manifest["model_config"]["model"], "test/test-model")
-        summary = json.loads((job / "reports/summary.json").read_text())
+        summary = json.loads((job / "reports/summary.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(
             summary["actual_models"],
             {role: ["test/test-model"] for role in ("target", "user", "judge")},
         )
-        ticket = json.loads((trial / "target/artifacts/ticket.json").read_text())
+        ticket = json.loads((trial / "target/artifacts/ticket.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(ticket["assignee"], "小王")
         self.assertEqual(ticket["priority"], "P2")
-        conversation = json.loads((trial / "target/conversation.json").read_text())
+        conversation = json.loads((trial / "target/conversation.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(conversation["reply_count"], 1)
         self.assertEqual(conversation["messages"][2]["answers"], [["小王"], ["P2"]])
         skill = trial / "judge/.opencode/skills/evaluate-local-ticket"
@@ -282,20 +282,20 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
             shutil.copytree(ROOT / "examples" / case, task)
             instruction = task / "instruction.md"
             prefix = "错误答案" if i == 0 else "普通追问" if i % 4 == 1 else ""
-            instruction.write_text(prefix + instruction.read_text())
+            instruction.write_text(prefix + instruction.read_text(encoding="utf-8-sig"), encoding="utf-8")
         job = self.run_job(tasks)
         ids = set()
         for i in range(count):
             (trial,) = (job / f"trials/case-{i}").iterdir()
-            score = json.loads((trial / "result.json").read_text())
+            score = json.loads((trial / "result.json").read_text(encoding="utf-8-sig"))
             self.assertEqual(score.get("verdict"), "fail" if i == 0 else "pass", score)
-            target = json.loads((trial / "target/session/session.json").read_text())
-            judge = json.loads((trial / "judge/session/session.json").read_text())
+            target = json.loads((trial / "target/session/session.json").read_text(encoding="utf-8-sig"))
+            judge = json.loads((trial / "judge/session/session.json").read_text(encoding="utf-8-sig"))
             ids.update((target["session"]["id"], judge["session"]["id"]))
             if i % 2:
-                user = json.loads((trial / "user/session/session.json").read_text())
+                user = json.loads((trial / "user/session/session.json").read_text(encoding="utf-8-sig"))
                 ids.add(user["session"]["id"])
-                turns = json.loads((trial / "target/conversation.json").read_text())["messages"]
+                turns = json.loads((trial / "target/conversation.json").read_text(encoding="utf-8-sig"))["messages"]
                 self.assertEqual(turns[2]["kind"], "text" if i % 4 == 1 else "answer")
                 self.assertEqual(turns[3]["text"], "登记完成。")
                 self.assertEqual(
@@ -319,7 +319,7 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
                         "response_path": str(trial / "target/response.json"),
                         "output_dir": str(expected),
                     }
-                )
+                ), encoding="utf-8"
             )
             script = ROOT / "examples/single/tasks/total-001/tests/eval-skill/scripts/check.py"
             subprocess.run([sys.executable, script, ctx], check=True, timeout=10)

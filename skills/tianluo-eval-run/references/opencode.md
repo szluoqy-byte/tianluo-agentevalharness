@@ -6,7 +6,7 @@
 
 调用 Run 并给出数据集路径即可，无需设置天罗变量或手动启动服务。Run 优先核实 [OpenCode 注入的宿主标识](https://github.com/anomalyco/opencode/blob/v1.17.8/packages/opencode/src/index.ts#L73-L78) `OPENCODE=1` 和 `OPENCODE_PID`。如果交互界面的 Shell 没有继承这两个标识，Run 会核对当前用户的父进程和可执行文件路径，只允许中间经过 Shell。仅安装了 OpenCode 或有 `.opencode` 目录不会触发匹配。
 
-Run 只检查已确认宿主的监听信息。macOS 使用系统进程接口和 `lsof`，Linux 使用 `/proc`。OpenCode 1.17.8 的 [TUI](https://github.com/anomalyco/opencode/blob/v1.17.8/packages/opencode/src/cli/cmd/tui.ts#L148-L167) 和 [本地 run](https://github.com/anomalyco/opencode/blob/v1.17.8/packages/opencode/src/cli/cmd/run.ts#L875-L892) 可以在进程内处理请求。
+Run 只检查已确认宿主的监听信息。Windows 使用原生进程接口核对用户 SID、创建时间和父进程链，按宿主 PID 从 [GetExtendedTcpTable](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable) 读取 IPv4 和 IPv6 监听地址。macOS 使用系统进程接口和 `lsof`，Linux 使用 `/proc`。OpenCode 1.17.8 的 [TUI](https://github.com/anomalyco/opencode/blob/v1.17.8/packages/opencode/src/cli/cmd/tui.ts#L148-L167) 和 [本地 run](https://github.com/anomalyco/opencode/blob/v1.17.8/packages/opencode/src/cli/cmd/run.ts#L875-L892) 可以在进程内处理请求。
 
 - **宿主有一个本机回环监听地址**时，直接复用该服务和认证环境，校验健康状态、版本及工作目录。请在评测期间保持原服务在线。Run 不会关闭用户服务。
 - **宿主没有监听地址**时，Run 用同一个 OpenCode 可执行文件和继承的环境启动该 Job 专用的 `opencode serve`。服务只绑定 `127.0.0.1`，使用随机密码，读取启动回执获取端口。三个角色共用该服务。后台进程结束或被终止后，监护进程关闭临时服务。清单中 `model_config.transport` 为 `managed`。这是独立服务进程，沿用平台的配置和会话存储，控制会话的临时模型选择未必适用于新会话。
@@ -19,6 +19,23 @@ Run 只检查已确认宿主的监听信息。macOS 使用系统进程接口和 
 从宿主外部运行时，可以用 `TL_OPENCODE_URL` 显式绑定已有服务，例如 `http://127.0.0.1:4096`。该地址优先于自动识别。只接受带端口的本机地址，不能在地址内嵌入密码。若服务启用了认证，在进程环境提供相同的 `OPENCODE_SERVER_PASSWORD` 和可选的 `OPENCODE_SERVER_USERNAME`，默认用户名为 `opencode`。不要把凭据放进任务、提示词或报告。
 
 如需手动新建本机测试服务，可在已配置测试模型的终端执行以下命令。请先通过环境配置密码。
+
+在 Windows 上，先在一个 PowerShell 窗口启动服务。
+
+```powershell
+$env:OPENCODE_ENABLE_QUESTION_TOOL = '1'
+opencode serve --hostname 127.0.0.1 --port 4096
+```
+
+在另一个具有相同服务认证环境的 PowerShell 窗口中进入目标项目。以下命令会执行整个 `demo-eval`，可能产生模型费用。手动连接结束后关闭这个窗口，以免影响之后的自动识别。
+
+```powershell
+$env:TL_OPENCODE_URL = 'http://127.0.0.1:4096'
+$Run = Join-Path $PWD.Path '.opencode\skills\tianluo-eval-run\scripts\run.py'
+py -3 -X utf8 $Run start --tasks '.\demo-eval' --foreground --repeat 1 --target-concurrency 1 --judge-concurrency 1
+```
+
+macOS 和 Linux 的服务启动命令如下。
 
 ```sh
 export TL_OPENCODE_URL=http://127.0.0.1:4096

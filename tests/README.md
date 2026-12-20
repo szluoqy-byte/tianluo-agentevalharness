@@ -18,7 +18,40 @@
 
 ## 宿主自动识别
 
-以下命令从仓库根目录执行。测试开关仅用于启动本地集成测试。两种平台的控制会话都先加载 Run Skill，再从 Bash 执行已安装的 `run.py start --tasks ticket`，不向运行器指定平台、服务地址或 CLI 路径。使用临时目录和本机固定响应。
+以下命令从仓库根目录执行。测试开关仅用于启动本地集成测试。两种平台的控制会话都先加载 Run Skill，再从 Shell 执行已安装的 `run.py start --tasks ticket`，不向运行器指定平台、服务地址或 CLI 路径。使用临时目录和本机固定响应。
+
+### Windows PowerShell
+
+先执行[离线自检](../WINDOWS.md#1-离线自检)。如需单独检查 Windows 文件锁、路径、句柄、目录联接、进程身份及监听归属，无需安装 CLI，可运行下面两条。
+
+```powershell
+py -3 -X utf8 -B -m unittest discover -s tests -p test_portability.py -v
+py -3 -X utf8 -B -m unittest discover -s tests -p test_opencode_host.py -v
+```
+
+已安装对应 CLI 时选一组。每组只跑一条离线工单，不用真实模型。确认测试输出有 `ok`，若显示 `skipped` 请检查 PATH 和测试开关。
+
+```powershell
+$env:TL_OPENCODE_INTEGRATION = '1'
+try {
+    py -3 -X utf8 -B -m unittest discover -s tests -p test_opencode.py -k test_embedded_host -v
+} finally {
+    Remove-Item Env:TL_OPENCODE_INTEGRATION
+}
+```
+
+```powershell
+$env:TL_CLAUDE_INTEGRATION = '1'
+try {
+    py -3 -X utf8 -B -m unittest discover -s tests -p test_claude_code.py -k test_offline_ticket -v
+} finally {
+    Remove-Item Env:TL_CLAUDE_INTEGRATION
+}
+```
+
+可选用 `py -3 -X utf8 -B tests\demo.py --count 1` 验证 OpenCode 调用 Python 评分脚本，保留报告。
+
+### macOS 和 Linux
 
 ```sh
 TL_OPENCODE_INTEGRATION=1 python3.11 -B -m unittest discover -s tests -p test_opencode.py -k NativeOpenCode
