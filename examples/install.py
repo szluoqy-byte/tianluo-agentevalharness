@@ -9,7 +9,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "skills"
 ENTRIES = {"design": "create", "review": "validate", "run": "run", "analysis": "analyze"}
-PROJECT_DIRS = {"OpenCode": ".opencode", "Claude Code": ".claude", "CodeAgentCLI": ".cac", "GDEClaw": "."}
+SCRIPTS = SOURCE / "tianluo-eval-run/scripts"
 
 
 def linked(path):
@@ -63,10 +63,10 @@ def matches_name(files, name):
     )
 
 
-def install(project, roles, check=False, update=False, *, platform="OpenCode"):
+def install(project, roles, check, update, adapter):
     if not project.is_dir():
         raise ValueError(f"请指定已有项目目录 {project}")
-    base = project / PROJECT_DIRS[platform]
+    base = project / adapter.install_dir
     dest = base / "skills"
     backups = base / "tianluo-backups"
     check_directory(SOURCE)
@@ -142,10 +142,25 @@ def install(project, roles, check=False, update=False, *, platform="OpenCode"):
     return 0
 
 
-def main(platform="OpenCode"):
+def main():
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-    parser = argparse.ArgumentParser(description=f"将天罗 Skill 复制到指定 {platform} 项目，无需模型")
+    parser = argparse.ArgumentParser(description="将天罗 Skill 复制到指定项目，无需模型")
+    try:
+        for path in (SOURCE, SCRIPTS.parent, SCRIPTS, SCRIPTS / "runtime", SCRIPTS / "runtime/adapters"):
+            check_directory(path)
+        for init in ("runtime/__init__.py", "runtime/adapters/__init__.py"):
+            if linked(SCRIPTS / init) or not (SCRIPTS / init).is_file():
+                raise ValueError(f"缺少可信的适配器入口 {init}")
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(SCRIPTS))
+        from runtime.adapters import catalog
+        specs = catalog()
+    except (ImportError, OSError, ValueError) as exc:
+        parser.error(str(exc))
+    parser.add_argument("--adapter", required=True, choices=specs,
+                        help="仅选择安装目录，Run 包含全部适配器。" +
+                             "、".join(f"{k} ({Path(v.install_dir, 'skills').as_posix()}/)" for k, v in specs.items()))
     parser.add_argument("--project", required=True, help="已有的项目目录")
     parser.add_argument("--only", choices=ENTRIES, nargs="+", default=tuple(ENTRIES), help="仅处理所列 Skill")
     mode = parser.add_mutually_exclusive_group()
@@ -157,7 +172,7 @@ def main(platform="OpenCode"):
     try:
         project = Path(args.project).expanduser()
         check_directory(project)
-        return install(project.resolve(), args.only, args.check, args.update, platform=platform)
+        return install(project.resolve(), args.only, args.check, args.update, specs[args.adapter])
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

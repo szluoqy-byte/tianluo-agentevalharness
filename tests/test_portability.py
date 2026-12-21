@@ -46,11 +46,11 @@ class PortableRun(unittest.TestCase):
                 store.replace(source, path)
 
     def test_cli_does_not_pick_up_a_project_executable(self):
-        with patch.object(shutil, "which", return_value="./opencode.exe") as lookup:
-            for command in ("opencode", "./opencode"):
-                with self.assertRaisesRegex(ValueError, "TL_OPENCODE_BIN"):
-                    cli.cli_path(command, "TL_OPENCODE_BIN")
-            lookup.assert_called_once_with("opencode")
+        with patch.object(shutil, "which", return_value="./demo.exe") as lookup:
+            for command in ("demo", "./demo"):
+                with self.assertRaisesRegex(ValueError, "TL_DEMO_BIN"):
+                    cli.cli_path(command, "TL_DEMO_BIN")
+            lookup.assert_called_once_with("demo")
 
     def test_windows_host_paths(self):
         with (
@@ -144,7 +144,7 @@ class PortableRun(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "requires native Windows filesystem")
     def test_artifacts_skip_junctions_and_mixed_case_private_dirs(self):
         source = self.root / "work"
-        (source / ".ClAuDe").mkdir(parents=True)
+        (source / ".GiT").mkdir(parents=True)
         outside = self.root / "private"
         outside.mkdir()
         (outside / "secret").touch()
@@ -152,5 +152,5 @@ class PortableRun(unittest.TestCase):
         subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/j", str(link), str(outside)],
                        check=True, capture_output=True)
         skipped = store.copy_files(source, self.root / "out", artifacts=True)
-        self.assertEqual(set(skipped), {".ClAuDe", "link"})
+        self.assertEqual(set(skipped), {".GiT", "link"})
         self.assertEqual(list((self.root / "out").iterdir()), [])

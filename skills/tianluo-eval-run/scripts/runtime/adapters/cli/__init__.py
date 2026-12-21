@@ -6,11 +6,11 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
-from ..core.store import RecoveryRequired, decode, is_link
-from ..processes import detached
+from ...core.store import RecoveryRequired, decode, is_link
+from ...processes import detached
+from .. import Adapter, catalog
 
 
 def host_path(value: str) -> Path:
@@ -27,18 +27,6 @@ def cli_path(command: str, setting: str) -> str:
     if not binary or not Path(binary).is_absolute():
         raise ValueError(f"未找到 CLI 的绝对路径，请用 {setting} 指定可执行文件绝对路径")
     return str(Path(binary).resolve())
-
-
-@dataclass(frozen=True)
-class SessionExport:
-    usage: dict
-    models: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class Event:
-    kind: str
-    text: str
 
 
 def events(path):
@@ -62,14 +50,22 @@ def cli_version(binary, pattern, requirement):
     return match[1]
 
 
-class CLIAdapter:
+class CLIAdapter(Adapter):
     def __init__(self, binary, version):
         self.binary = binary
         self.runtime_version = version
         self._processes = {}
 
-    def skill_directory(self, workspace, name):
-        return workspace / self.private_dir / "skills" / name
+    @classmethod
+    def executable(cls, default, host_bin=None):
+        """The first CLI signal is the user's binary override."""
+        setting = cls.signals[0]
+        command = os.getenv(setting, "").strip()
+        if not command and host_bin and catalog()[cls.type].matches():
+            command = os.getenv(host_bin)
+            if command and not host_path(command).is_absolute():
+                raise ValueError(f"宿主提供的 {host_bin} 必须是绝对路径")
+        return cli_path(command or default, setting)
 
     def verify_skill(self, meta, folder, name):
         return self._loaded(
@@ -77,17 +73,18 @@ class CLIAdapter:
             self.skill_directory(Path(meta["directory"]), name),
         )
 
-    @staticmethod
-    def receipt_id(meta):
-        return f"{meta['id']}:{meta['count']}"
-
     def submit(self, meta, folder, text):
         """Each turn owns one exclusive directory. Never overwrite an existing receipt."""
         folder.mkdir(mode=0o700, parents=True)
         command = self._command(meta)
         (folder / "prompt.txt").write_text(text, encoding="utf-8", newline="")
         env = self._role_env(meta["role"])
-        env.pop("TL_GDECLAW_TOKEN", None)
+        # Do not forward another adapter's TianLuo credentials to a model's shell.
+        for name, spec in catalog().items():
+            if name != self.type:
+                for key in spec.secrets:
+                    if key.startswith("TL_"):
+                        env.pop(key, None)
         env["PWD"] = meta["directory"]
         try:
             self._processes[meta["id"]] = subprocess.Popen(

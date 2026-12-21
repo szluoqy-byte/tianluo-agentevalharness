@@ -1,6 +1,6 @@
 # 天罗 · TianLuo AgentEvalHarness
 
-天罗是一套支持 OpenCode CLI、Claude Code CLI、CodeAgentCLI 和本机 GDEClaw 的 Agent 评测套件。把需要的 Skill 复制到项目，就能从一条业务请求开始，设计任务、审查评分规则、实测并追查失败原因。四个 Skill 都能单独用。
+天罗是一套由四个 Skill 组成的 Agent 评测套件。把需要的 Skill 复制到项目，就能从一条业务请求开始，设计任务、审查评分规则、实测并追查失败原因。四个 Skill 都能单独用。
 
 比如要测「客服有没有核实负责人」，仅检查最终回复里出现“小王”会让猜对的人也通过。用 Design 把小王留给模拟用户，用 Review 找出能骗过评分的做法。Run 让被测 Agent 实际追问，Judge 按公开对话和交付物判定。最后用 Analysis 核对哪一步出了问题。
 
@@ -13,7 +13,7 @@
 | [Run · 实测](skills/tianluo-eval-run/SKILL.md) | 用 tianluo-eval-run 只跑 demo-eval/tasks/owner-001 一次，等结果出来，给我判定和对应的对话。 |
 | [Analysis · 分析](skills/tianluo-eval-analysis/SKILL.md) | 用 tianluo-eval-analysis 比较这两个 Job，区分真实退步和超时，给我能复核的例子。只读分析，不重评。 |
 
-只讨论设计或审阅一段草案时，可以直接贴材料。OpenCode 和 Claude Code 可以在宿主里完成单条对话任务的设计、审查、试跑和解读，无需 Python。CodeAgentCLI 和 GDEClaw 通过完整 Job 实测。实测会使用模型，可能计费。安装脚本和完整 Job 使用 Python 3.11+ 标准库。
+只讨论设计或审阅一段草案时，可以直接贴材料。宿主能独立分派和续接子会话时，一条纯对话的设计、审查、试跑和解读都无需 Python。实测会使用模型，可能计费。安装脚本和完整 Job 使用 Python 3.11+ 标准库。
 
 ## 安装与检查
 
@@ -21,22 +21,18 @@
 
 **需要完整功能**，把所需的 `skills/tianluo-eval-*` 目录整体复制到对应平台的 `skills/` 下，重新打开会话。Run 保存 Job 的判断和原始证据。需要统计、对比或报告时再用 Analysis。
 
-从本仓库根目录选择对应安装器。`--project` 指向已有项目目录，GDEClaw 指向专用的默认工作区。
+**完整 Run 自带全部适配器，无需逐个安装或注册。** 安装器的 `--adapter` 只决定 Skill 放在哪个目录。执行 Job 时，Run 自动识别当前宿主，只加载匹配的适配器。多个宿主同时匹配时会停止并提示冲突。
 
-| 运行态与配置 | 安装器 | Skill 目录 |
-|---|---|---|
-| [OpenCode CLI](skills/tianluo-eval-run/references/opencode.md) | `examples/install_opencode.py` | `.opencode/skills/` |
-| [Claude Code CLI](skills/tianluo-eval-run/references/claude-code.md) | `examples/install_claude.py` | `.claude/skills/` |
-| [CodeAgentCLI](skills/tianluo-eval-run/references/codeagent-cli.md) | `examples/install_codeagent.py` | `.cac/skills/` |
-| [本机 GDEClaw](skills/tianluo-eval-run/references/gdeclaw.md) | `examples/install_gdeclaw.py` | `workspaces/default/skills/` |
-
-以 OpenCode 为例。Windows 参见 [PowerShell 手册](WINDOWS.md)。
+在仓库根目录查看支持的宿主和配置说明。查询不会连接服务，也不显示环境变量值。以下以 `opencode` 为例，Windows 见 [PowerShell 手册](WINDOWS.md)。
 
 ```sh
+RUN=skills/tianluo-eval-run/scripts/run.py
+python3.11 "$RUN" adapters
+python3.11 "$RUN" adapters opencode
+
 PROJECT="/absolute/path/to/project"
-INSTALL=examples/install_opencode.py
-python3.11 "$INSTALL" --project "$PROJECT" &&
-python3.11 "$INSTALL" --project "$PROJECT" --check
+python3.11 examples/install.py --adapter opencode --project "$PROJECT" &&
+python3.11 examples/install.py --adapter opencode --project "$PROJECT" --check
 ```
 
 默认安装四个 Skill。只安装部分时，在两条命令末尾都加上例如 `--only design review`。检查只比较文件，全部一致时返回 0。安装不改变全局配置、模型或权限。
@@ -68,9 +64,9 @@ demo-eval/tasks/owner-001/
 
 ## 运行和查证
 
-**只看这次对话能否通过**，Run 在 OpenCode 和 Claude Code 中优先用宿主的独立子会话。宿主按 `user.md` 接续追问，另开 Judge 按本条 Eval Skill 和公开对话判分。结果直接回复，不创建 Job。子会话可能共享项目规则、工具和目录，模型也可能与主会话不同。
+**只看这次对话能否通过**，Run 优先使用宿主的独立子会话。宿主按 `user.md` 接续追问，另开 Judge 按本条 Eval Skill 和公开对话判分。结果直接回复，不创建 Job。子会话可能共享项目规则、工具和目录，模型也可能与主会话不同。
 
-**需要复查、比较或批量执行**，明确说「保存 Job」或「生成报告」。涉及文件交付、脚本、共享资源或需要严格控制运行环境时也用 Job。传入具体任务目录只跑该条，传入数据集或整个 `tasks/` 会跑全部任务。`--repeat 1` 表示每条各跑一次。每个 Job 使用一个运行态，多轮统一用文本追问。CodeAgentCLI 以非交互模式运行，仅用于可信任务。GDEClaw 通过本机 HTTP 服务运行，共享默认工作区，按试次串行临时加载评分规则。
+**需要复查、比较或批量执行**，明确说「保存 Job」或「生成报告」。涉及文件交付、脚本、共享资源或需要严格控制运行环境时也用 Job。传入具体任务目录只跑该条，传入数据集或整个 `tasks/` 会跑全部任务。`--repeat 1` 表示每条各跑一次。每个 Job 使用一个运行态，多轮统一用文本追问。配置、工作区限制和凭据要求见 `run.py adapters <ID>`。
 
 - Run 在前台执行，可用宿主的后台任务托管。启动时输出 `job_dir`，进度在 `jobs/<job_id>/status.json`。完成后直接返回通过、失败、异常和取消的计数，清理失败单列。
 - Target 只做原题。模拟用户按需补答，Judge 直接回复一行判定、分数和关键依据。Run 自动归档，无需模型写过程文件。查单条原因时，从 `trials/<任务名>/trial-001/result.json` 对照同目录的 `target/conversation.json`（多轮）和 `target/artifacts/`。
@@ -79,6 +75,10 @@ demo-eval/tasks/owner-001/
 - 更换评分规则时用 Run 的 `rejudge`，只让 Judge 读取旧证据。遇到 `RECOVERY_REQUIRED`，先查 `blocked` 和日志，避免重复提交。查询、取消和恢复见[运行手册](skills/tianluo-eval-run/references/usage.md)。
 
 只执行可信任务。独立会话与目录不提供系统级沙箱。外部操作可能影响真实数据，运行前核对账号、权限与并发。原始记录可能包含业务数据和私有提示。分享前检查内容，建议将 `/jobs/` 及平台备份目录加入项目的本地忽略规则。
+
+## 扩展运行态
+
+新增一种运行态只需在 [Run 的适配器目录](skills/tianluo-eval-run/scripts/runtime/adapters) 添加一个 Python 文件。文件内声明宿主标识、安装位置和隔离要求，模块说明直接用作命令行帮助。见[单文件适配器指南](skills/tianluo-eval-run/references/adapter.md)。
 
 ## 离线试跑
 

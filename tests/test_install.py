@@ -10,38 +10,27 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = Path("skills/tianluo-eval-run/scripts")
+sys.path.insert(0, str(ROOT / SCRIPTS))
+from runtime.adapters import catalog
+
 ENTRIES = {"design": "create", "review": "validate", "run": "run", "analysis": "analyze"}
 
 
-class AdditionalInstallers(unittest.TestCase):
-    def test_codeagent_and_gdeclaw(self):
-        for name, folder in (("codeagent", ".cac"), ("gdeclaw", ".")):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
-                project = Path(tmp)
-                command = [sys.executable, "-B", ROOT / f"examples/install_{name}.py", "--project", tmp]
-                subprocess.run(command, check=True, capture_output=True)
-                subprocess.run([*command, "--check"], check=True, capture_output=True)
-                dest = project / folder / "skills"
-                self.assertEqual({s.name for s in dest.iterdir()}, {"tianluo-eval-" + role for role in ENTRIES})
-                self.assertFalse((project / "skill.json").exists())
-
-
 class InstallationTests(unittest.TestCase):
-    platform = "opencode"
-
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
         self.source = self.home / "源 目录"
-        self.cli = self.source / f"examples/install_{self.platform}.py"
+        self.cli = self.source / "examples/install.py"
         self.cli.parent.mkdir(parents=True)
-        for platform in {"opencode", self.platform}:
-            shutil.copy2(ROOT / f"examples/install_{platform}.py", self.cli.parent)
+        shutil.copy2(ROOT / "examples/install.py", self.cli)
         shutil.copytree(ROOT / "skills", self.source / "skills")
         self.project = self.home / "示例 项目"
         self.project.mkdir()
-        self.dest = self.project / f".{self.platform}/skills"
+        self.adapter, spec = next(iter(catalog().items()))
+        self.dest = self.project / spec.install_dir / "skills"
         self.backups = self.dest.parent / "tianluo-backups"
 
     def invoke(self, *args, stdin="", success=True):
@@ -59,7 +48,34 @@ class InstallationTests(unittest.TestCase):
         return result.stdout
 
     def install(self, *args, success=True):
-        return self.invoke(self.cli, "--project", self.project, *args, success=success)
+        return self.invoke(self.cli, "--adapter", self.adapter, "--project", self.project, *args, success=success)
+
+    def test_each_destination_gets_all_adapters_without_cross_imports(self):
+        help_text = self.invoke(self.cli, "--help")
+        for name, spec in catalog().items():
+            with self.subTest(adapter=name):
+                self.assertIn(name, help_text)
+                project = self.project / name
+                project.mkdir()
+                args = (self.cli, "--adapter", name, "--project", project)
+                self.invoke(*args)
+                self.invoke(*args, "--check")
+                dest = project / spec.install_dir / "skills"
+                self.assertEqual({s.name for s in dest.iterdir()}, {"tianluo-eval-" + role for role in ENTRIES})
+                self.assertFalse((project / "skill.json").exists())
+                scripts = dest / "tianluo-eval-run/scripts"
+                listing = self.invoke(scripts / "run.py", "adapters")
+                self.assertEqual({line.split()[0] for line in listing.splitlines()}, set(catalog()))
+                # Simulate removing the other drivers from this disposable copy only.
+                for other in catalog().keys() - {name}:
+                    (scripts / "runtime/adapters" / f"{other}.py").unlink()
+                self.assertIn(spec.title, self.invoke(scripts / "run.py", "adapters", name))
+                self.invoke("-c", (
+                    "import importlib, sys\n"
+                    "sys.path.insert(0, sys.argv[1])\n"
+                    "driver = importlib.import_module('runtime.adapters.' + sys.argv[2])\n"
+                    "assert getattr(driver, sys.argv[3]).type == sys.argv[2]\n"
+                ), scripts, name, spec.driver)
 
     def test_all_entries_work_after_removing_source(self):
         self.install("--check", success=False)
@@ -155,7 +171,7 @@ class InstallationTests(unittest.TestCase):
             self.assertEqual(list(self.dest.iterdir()), [entry.parent])
 
     def test_empty_project_and_damaged_source_never_write(self):
-        self.invoke(self.cli, "--project", "", success=False)
+        self.invoke(self.cli, "--adapter", self.adapter, "--project", "", success=False)
         source = self.source / "skills/tianluo-eval-analysis"
         env = source / ".ENV.development"
         env.write_text("LOCAL_SETTING=example", encoding="utf-8")
@@ -169,6 +185,8 @@ class InstallationTests(unittest.TestCase):
         outside = self.home / "外部"
         outside.mkdir()
         for path in (self.dest.parent, self.dest, self.dest / "tianluo-eval-review"):
+            if path == self.project:
+                continue
             with self.subTest(path=path):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if os.name == "nt":
@@ -186,28 +204,26 @@ class InstallationTests(unittest.TestCase):
                 else:
                     path.unlink()
 
-
-class ClaudeInstallationTests(InstallationTests):
-    platform = "claude"
-
-    def test_claude_update_leaves_opencode_installation_alone(self):
-        self.assertIn("Claude Code", self.invoke(self.cli, "--help"))
-        self.invoke(self.cli.parent / "install_opencode.py", "--project", self.project)
-        entry = Path("skills/tianluo-eval-review/SKILL.md")
-        other = self.project / ".opencode" / entry
-        other.write_text(
-            other.read_text(encoding="utf-8") + "\nOpenCode customization\n", encoding="utf-8"
-        )
-        original = other.read_bytes()
-        self.install("--only", "review")
-        current = self.project / ".claude" / entry
-        current.write_text(
-            current.read_text(encoding="utf-8") + "\nClaude customization\n", encoding="utf-8"
-        )
-        self.install("--only", "review", "--update")
-        self.install("--only", "review", "--check")
+    def test_update_leaves_other_installation_alone(self):
+        for name, spec in catalog().items():
+            base = self.project / spec.install_dir
+            if base != self.dest.parent:
+                break
+        else:
+            self.skipTest("requires two distinct install directories")
+        args = ("--only", "review")
+        self.invoke(self.cli, "--adapter", name, "--project", self.project, *args)
+        entry = Path("tianluo-eval-review/SKILL.md")
+        other = base / "skills" / entry
+        original = other.read_bytes() + b"\nOther local edits\n"
+        other.write_bytes(original)
+        self.install(*args)
+        current = self.dest / entry
+        current.write_bytes(current.read_bytes() + b"\nLocal edits\n")
+        self.install(*args, "--update")
+        self.install(*args, "--check")
         self.assertEqual(other.read_bytes(), original)
-        self.assertFalse((self.project / ".opencode/tianluo-backups").exists())
+        self.assertFalse((base / "tianluo-backups").exists())
 
 
 class ExampleScripts(unittest.TestCase):

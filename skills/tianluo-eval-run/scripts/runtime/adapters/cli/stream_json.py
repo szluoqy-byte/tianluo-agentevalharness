@@ -1,6 +1,11 @@
-"""Interpret Claude Code and CodeAgentCLI stream-json. Never score task contents here."""
+"""CLI turn handling for the stream-json protocol."""
 
-from .cli import Event, SessionExport, events, host_path
+import os
+
+from .. import Event, SessionExport
+from . import CLIAdapter, events, host_path
+
+BLOCKED_TOOLS = ("Agent", "Task", "AskUserQuestion", "SendMessage")
 
 
 def _models(values):
@@ -48,7 +53,7 @@ def blocks(event):
         yield from (part for part in content if isinstance(part, dict))
 
 
-def result_event(path, sid, workspace, role, code, *, host="Claude Code"):
+def result_event(path, sid, workspace, role, code, *, host):
     """Only a terminal result for this session is a turn, never tool progress."""
 
     def error(reason):
@@ -71,7 +76,7 @@ def result_event(path, sid, workspace, role, code, *, host="Claude Code"):
                     continue
                 if role == "user":
                     return error("模拟用户不能调用工具")
-                if part.get("name") in {"AskUserQuestion", "Task", "Agent", "SendMessage"}:
+                if part.get("name") in BLOCKED_TOOLS:
                     return error(f"{host} 请求了禁用的工具")
         if row.get("type") == "result":
             if (
@@ -93,37 +98,32 @@ def result_event(path, sid, workspace, role, code, *, host="Claude Code"):
     return Event("turn_end", result["result"])
 
 
-def loaded(path, sid, name, expected):
-    """Match a top-level Skill call, its successful receipt, and the injected skill path."""
-    requests = set()
-    launched = False
-    for row in events(path):
-        if row.get("session_id") != sid or row.get("parent_tool_use_id"):
-            continue
-        if row.get("type") == "assistant":
-            launched = False
-            for part in blocks(row):
-                if (
-                    part.get("type") == "tool_use"
-                    and part.get("name") == "Skill"
-                    and part.get("input", {}).get("skill") == name
-                    and part.get("id")
-                ):
-                    requests.add(part["id"])
-        if row.get("type") != "user":
-            continue
-        for part in blocks(row):
-            if part.get("type") == "tool_result" and part.get("tool_use_id") in requests:
-                receipt = row.get("tool_use_result") or {}
-                launched = (
-                    not part.get("is_error")
-                    and isinstance(receipt, dict)
-                    and receipt.get("success") is True
-                    and receipt.get("commandName") == name
-                )
-            if launched and row.get("isSynthetic") and part.get("type") == "text":
-                first = part.get("text", "").partition("\n")[0].rstrip("\r")
-                prefix = "Base directory for this skill: "
-                if first.startswith(prefix):
-                    return host_path(first[len(prefix) :]).resolve() == expected.resolve()
-    return False
+class StreamJSONAdapter(CLIAdapter):
+    extra_args = ()
+
+    def _role_env(self, role):
+        env = os.environ.copy()
+        for key in self.controller_env:
+            env.pop(key, None)
+        return env
+
+    def _command(self, meta):
+        command = [
+            self.binary, "-p", "--verbose", "--output-format", "stream-json", *self.extra_args,
+            "--session-id" if meta["count"] == 1 else self.resume_flag, meta["id"],
+            "--permission-mode", "dontAsk",
+        ]
+        if self.model:
+            command.extend(["--model", self.model])
+        if meta["role"] == "user":
+            command.extend(["--tools", "", "--strict-mcp-config", "--disable-slash-commands"])
+        else:
+            command.extend(["--disallowedTools", ",".join(BLOCKED_TOOLS)])
+        return command
+
+    def _result(self, path, meta, workspace, code):
+        return result_event(path, meta["id"], workspace, meta["role"], code, host=self.type)
+
+    @staticmethod
+    def export(meta, dest):
+        return session_export(sorted(dest.glob("turn-*/events.jsonl")), meta["id"])

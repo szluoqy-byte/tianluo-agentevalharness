@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..adapters import catalog
+
 
 class RecoveryRequired(Exception):
     """Stop and preserve the workspace when an external effect is uncertain."""
@@ -115,7 +117,11 @@ def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
     """Copy ordinary files only. Never follow session-supplied links into other trials."""
     if is_link(source) or not source.is_dir() or is_link(dest):
         raise ValueError(f"不是有效目录: {source}")
-    excluded = {".git", ".opencode", ".claude", ".cac", ".gdeclaw"} if artifacts else set()
+    excluded = set()
+    if artifacts:
+        excluded.add(".git")
+        for spec in catalog().values():
+            excluded.update((spec.private_dir.casefold(), spec.install_dir.casefold()))
 
     def fail(error):
         # An unreadable directory cannot be treated as an empty delivery.

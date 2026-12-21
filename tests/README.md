@@ -11,6 +11,12 @@
 
 可用 `-p test_runtime.py` 等参数只运行某个测试文件。`TL_LARGE_TESTS=1` 会在资产和运行测试中扩大样本量。
 
+## 单文件适配器
+
+[安装测试](test_install.py)逐个检查安装目标。每个目标的完整 Run 都应自动列出全部适配器。在临时副本中移走其他适配器后，仍能加载留下的适配器。
+
+[运行测试](test_runtime.py)在 Run 临时副本中只增加一个 [fixture.py](fixture_adapter.py)。测试覆盖自动发现、随 Run 安装、用法查询、运行、重评、恢复、私有目录排除及凭据过滤。另检查未选中的模块不会执行、非法目录被拒绝、移除原适配器后恢复不会改用其他宿主。
+
 ## 宿主编排与 Job
 
 [对话试跑](test_native.py)只安装 Run 的 `SKILL.md`，使用[负责人样例](../examples/owner/tasks/owner-001)和本机固定回复。实际 CLI 加载 Skill、分派 Target、接续补答并新建 Judge。测试检查 Target 收到的请求、Judge 按路径读取规则和直接回复判定，以及项目内是否生成 Job。角色分派由测试模型预设，无法验证真实模型会如何选择工具。
@@ -71,20 +77,11 @@ OpenCode CLI 集成覆盖标准输入、指定目录、文本续聊、工具拒�
 
 已在 Claude Code 2.1.353 验证临时项目安装和 CLI 执行。[本地 Messages 服务](claude_fixture.py)在独立配置里提供固定回复，不继承真实模型凭据。工具调用和文件写入由 CLI 完成。测试检查三会话独立、原会话续聊、模拟用户无工具、评分 Skill 路径和试次结果。真实模型的业务判断与网关兼容性仍待单独验证。
 
-## CodeAgentCLI 和 GDEClaw 协议验证
-
-默认测试包含以下两组，用例仅使用临时目录，不读取真实登录态。
-
-- [CodeAgentCLI](test_codeagent_cli.py) 用临时进程模拟 stream-json，检查宿主识别、首轮和续聊参数、初始化清单、权限拒绝、模型用量和交付物过滤。
-- [GDEClaw](test_gdeclaw.py) 在本机启动临时 HTTP 服务，检查提交、恢复、取消、临时 Skill 清理、同名保护、模拟用户工具调用拦截、重评和 Analysis 汇总。
-
-这两组测试不要求安装对应产品。接入实际版本时，先在专用测试环境跑一条负责人任务，核对会话回执和评分依据，再用工单验证交付目录与权限。
-
 ## 小样本核对
 
-- 在仓库根目录运行 `python3.11 -B -m unittest discover -s tests -p test_install.py`，用临时项目验证复制、检查、更新和独立调用。无需 OpenCode、模型凭据或网络，不会运行评测 Job。
+- 在仓库根目录运行 `python3.11 -B -m unittest discover -s tests -p test_install.py`，用临时项目验证复制、检查、更新和独立调用。无需宿主、模型凭据或网络，不会运行评测 Job。
 - [单条工单的专用配置](opencode-ticket.json)禁用 Shell，勿用于脚本评分样例。在 OpenCode 1.17.8 下用本地固定回复核对过文本追问、合并补答和 Judge 加载路径。真实模型的主动纠正和未知信息处理仍待验收。
 - 默认演示只包含求和和工单。使用 `python3.11 tests/demo.py --count 3 --interrupt` 时增加混合评分，并在模拟用户首次处理问题时中断测试进程。演示只终止自己启动的 Run 进程，恢复后再调用 Analysis。
 - 用 `target/conversation.json` 确认工单的一次合并补答。用 `user/session/session.json` 检查初始化载荷只出现一次。后续判断是否停止是正常交互。
 - 用 `work/judge/output/notice-checks.json` 核对短信原文、长度、订单号、时间字段。再查看 `result.json` 中的分数与依据。工单和短信均无需 Judge 写文件，只有求和脚本产生 `reward.json`。语义判断由测试模型预设，仅验证调用与合成路径。
-- 中断恢复和回执检查可单独运行 `python3.11 -m unittest discover -s tests -p test_recovery.py`。这些测试使用内存替身，不创建 OpenCode 会话。
+- 中断恢复和回执检查可单独运行 `python3.11 -m unittest discover -s tests -p test_recovery.py`。这些测试使用内存替身，不创建宿主会话。

@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+from runtime.adapters import catalog
 from runtime.core.job import FINAL, execute, inspect_job
 from runtime.core.store import now, read, write, writer
 
@@ -27,6 +28,8 @@ def seconds(n):
 def parse():
     parser = argparse.ArgumentParser(description="TianLuo 评测 Job")
     commands = parser.add_subparsers(dest="command", required=True)
+    adapters = commands.add_parser("adapters", help="查看可用运行态和本机配置说明，不连接宿主")
+    adapters.add_argument("name", nargs="?", help="指定适配器 ID 查看详细用法")
     for action in ("start", "rejudge", "status", "cancel", "resume"):
         sub = commands.add_parser(action)
         if action != "start":
@@ -49,6 +52,19 @@ def parse():
 
 
 def main(args):
+    if args.command == "adapters":
+        specs = catalog()
+        if args.name and args.name not in specs:
+            raise ValueError("未知适配器，请用 run.py adapters 查看可用运行态")
+        for name, spec in specs.items():
+            if not args.name or name == args.name:
+                active = " [匹配]" if spec.matches() else ""
+                serial = "  串行" if spec.serial else ""
+                print(f"{name}{active}  {spec.title}  {', '.join(spec.signals)}  "
+                      f"{Path(spec.install_dir, 'skills').as_posix()}/{serial}")
+                if args.name:
+                    print(spec.guide.partition("\n")[2].strip())
+        return 0
     if args.command in ("start", "rejudge", "resume"):
         job, status = execute(args)
     else:

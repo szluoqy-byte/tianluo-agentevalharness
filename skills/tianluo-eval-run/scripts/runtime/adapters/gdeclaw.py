@@ -1,7 +1,15 @@
-"""Drive the local GDEClaw console API with one durable chat per role."""
+"""本机 GDEClaw
+
+使用完整 Job。先启动服务，显式设置 TL_GDECLAW_URL，例如 http://127.0.0.1:8088/api。仅允许回环地址，不要把令牌写入 URL。
+安装时 --project 指向专用的 workspaces/default 目录，安装后按需在服务中启用 Skill。
+GDECLAW_HOME 指向包含 workspaces/default 的主目录，默认按本机配置或 ~/.gdeclaw 查找。
+通过环境提供 TL_GDECLAW_TOKEN，或用能导入 gdeclaw 包的 Python 读取已登录的 OAuth 会话。
+各角色独立聊天，共享工作区。不要同时运行其他 Job 或日常会话。Target 的文件目录由提示指定，工具隔离须由服务端保证。
+Run 拒收模拟用户调用工具后的答复，无法撤销操作。Judge 以唯一名称临时发布快照并更新 skill.json，核对调用及回执后清理。
+恢复时保留原服务、认证方式和工作区。按每轮 task.json 查任务标识，events.jsonl 查终态，模型与用量来自聊天历史。
+"""
 
 import asyncio
-import hashlib
 import json
 import os
 import re
@@ -11,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from ..core.store import RecoveryRequired, is_link, read, write, writer
-from .cli import Event, SessionExport
+from . import Adapter, Event, SessionExport
 
 BASE = "TL_GDECLAW_URL"
 TOKEN = "TL_GDECLAW_TOKEN"
@@ -75,15 +83,14 @@ def _calls(messages):
                 yield message["type"], data
 
 
-class GDEClawAdapter:
+class GDEClawAdapter(Adapter):
     type = "gdeclaw"
     private_dir = ".gdeclaw"
+    signals = ("TL_GDECLAW_URL",)
+    secrets = ("TL_GDECLAW_TOKEN",)
+    serial = True
+    install_dir = "."
     configured_model = None
-
-    @staticmethod
-    def detect():
-        # Do not probe a background service or read credentials during discovery.
-        return bool(os.getenv(BASE))
 
     @classmethod
     def connect(cls, workspace):
@@ -102,8 +109,7 @@ class GDEClawAdapter:
         if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+\S*", version):
             raise ValueError("GDEClaw 版本信息无效")
         self.runtime_version = version
-        identity = [url.geturl(), version, self.token_mode, str(self.root)]
-        self.instance_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        self.instance_id = self.fingerprint(url.geturl(), version, self.token_mode, str(self.root))
 
     def _request(self, path, payload=None):
         token = os.getenv(TOKEN) if self.token_mode == "header" else _local_token()
@@ -128,9 +134,6 @@ class GDEClawAdapter:
             raise RuntimeError("GDEClaw 服务请求失败，请检查本地服务和认证") from exc
         finally:
             conn.close()
-
-    def skill_directory(self, workspace, name):
-        return workspace / self.private_dir / "skills" / name
 
     def _published(self, meta):
         return self.root / "skills" / ("tl-" + _identifier(meta["id"]))
@@ -169,10 +172,6 @@ class GDEClawAdapter:
                 write(path, manifest)
             if dest.exists():
                 shutil.rmtree(dest)
-
-    @staticmethod
-    def receipt_id(meta):
-        return f"{meta['id']}:{meta['count']}"
 
     def submit(self, meta, folder, text):
         folder.mkdir(mode=0o700, parents=True)

@@ -1,13 +1,12 @@
 # 运行需要归档的任务
 
-纯对话试跑见 [Run](../SKILL.md)。文件交付、脚本、重复执行、计时、报告和重评使用 Job。每个 Job 只用一种运行态。先确认当前宿主，普通终端按下表指定。多个标识冲突时停止，禁止猜测运行态。
+纯对话试跑见 [Run](../SKILL.md)。文件交付、脚本、重复执行、计时、报告和重评使用 Job。每个 Job 只用一种运行态。先检查宿主环境标识。标识冲突时只保留用户指定的运行态，禁止猜测。
 
-| 运行态 | 宿主标识或显式配置 |
-|---|---|
-| [OpenCode CLI](opencode.md) | `OPENCODE=1` 或 `TL_OPENCODE_BIN` |
-| [Claude Code CLI](claude-code.md) | `CLAUDECODE=1`、`CLAUDE_CODE_SESSION_ID` 或 `TL_CLAUDE_CODE_BIN` |
-| [CodeAgentCLI](codeagent-cli.md) | `CODEAGENT=1` 或 `TL_CODEAGENT_BIN` |
-| [GDEClaw](gdeclaw.md) | 显式设置 `TL_GDECLAW_URL` 指向本机服务 |
+## 选择运行态
+
+在完整 Run 目录执行 `python3.11 scripts/run.py adapters`。列表由已安装的适配器生成，显示 ID、识别条件和安装目录。标记为「匹配」只代表环境变量符合条件。用 `python3.11 scripts/run.py adapters <ID>` 查看该运行态的配置、权限和工作区要求。两个查询都不会连接服务或启动会话。
+
+普通终端按说明为本次命令设置环境变量。不要把令牌写入任务或命令。实际评测可能计费。若多个角色共享工作区，使用专用测试环境并确认工具权限。
 
 ## 启动
 
@@ -27,7 +26,7 @@ py -3 -X utf8 $Run start --tasks $Dataset
 命令在前台执行。需要后台运行时用宿主的后台任务功能，保留工作目录和终端输出，收到完成通知后查看结果。启动时标准错误输出 `job_dir=绝对路径`，结束时标准输出为含 `job_dir` 的 UTF-8 JSON。不要因等待较久重发命令。
 
 - 默认在当前目录的 `jobs/<job_id>/` 保存快照和结果。用 `--workspace` 指定其他已有目录。
-- 每条执行一次，用 `--repeat` 增加次数。CLI 执行和评分并发默认分别为 10 和 5。共享业务环境可能互相影响时，先确认隔离方式，必要时加 `--target-concurrency 1 --judge-concurrency 1`。GDEClaw 共享同一 Skill 目录，按试次串行执行。
+- 每条执行一次，用 `--repeat` 增加次数。执行和评分并发默认分别为 10 和 5。共享业务环境可能互相影响时，先确认隔离方式，必要时加 `--target-concurrency 1 --judge-concurrency 1`。要求串行的适配器会等本试次清理完毕再启动下一条。
 - `--target-timeout` 和 `--judge-timeout` 按秒覆盖任务时限。执行计时包含模拟用户和所有补答，不含排队。
 
 ## 任务选项
@@ -45,7 +44,7 @@ py -3 -X utf8 $Run start --tasks $Dataset
 
 环境脚本可用当前 Python 的 `.py`、PowerShell 的 `.ps1` 或 Bash 的 `.sh`。Windows 优先使用 pwsh，Windows PowerShell 5.1 的中文脚本需带 BOM。Bash 脚本使用 LF，Windows 可用 Git for Windows。
 
-脚本在 `work/target/` 运行，提供 `TL_JOB_ID`、`TL_TASK_ID`、`TL_TRIAL_ID`、`TL_TASK_DIR`、`TL_WORK_DIR` 和 `TL_OUTPUT_DIR`。输出目录中的 `prepare.json`、`cleanup.json` 和同名日志由 Run 写入。Run 会移除已知凭据变量，归档交付物时跳过链接、特殊文件、`.git`、`.opencode`、`.claude`、`.cac` 和 `.gdeclaw` 目录。脚本仍能访问本机文件和其他变量，请用独立测试账号。
+脚本在 `work/target/` 运行，提供 `TL_JOB_ID`、`TL_TASK_ID`、`TL_TRIAL_ID`、`TL_TASK_DIR`、`TL_WORK_DIR` 和 `TL_OUTPUT_DIR`。输出目录中的 `prepare.json`、`cleanup.json` 和同名日志由 Run 写入。Run 会从环境脚本中移除所有已安装适配器声明的敏感变量。归档交付物时跳过链接、特殊文件、`.git` 和各适配器声明的私有目录。脚本仍能访问本机文件和其他变量，请用独立测试账号。
 
 ## 查询、取消、恢复和重评
 

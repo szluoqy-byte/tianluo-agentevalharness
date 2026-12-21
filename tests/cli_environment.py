@@ -30,7 +30,7 @@ def isolated_environment(home):
     if os.name == "nt":
         # CreateProcess and native CLIs need these even for an isolated user profile.
         for key in ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "ProgramFiles",
-                    "ProgramFiles(x86)", "ProgramW6432", "CLAUDE_CODE_GIT_BASH_PATH"):
+                    "ProgramFiles(x86)", "ProgramW6432"):
             if key in os.environ:
                 env[key] = os.environ[key]
         env["USERPROFILE"] = str(home)

@@ -7,8 +7,5 @@ __pycache__/
 [Tt]humbs.db
 [Dd]esktop.ini
 /jobs/
-/.opencode/tianluo-backups/
-/.claude/tianluo-backups/
-/.cac/tianluo-backups/
-/tianluo-backups/
+tianluo-backups/
 .env

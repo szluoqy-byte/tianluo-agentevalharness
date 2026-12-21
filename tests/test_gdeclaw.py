@@ -18,8 +18,7 @@ from cli_environment import isolated_environment
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/tianluo-eval-run/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from runtime.adapters import bind
-from runtime.adapters.gdeclaw import GDEClawAdapter
+from runtime.adapters import bind, catalog
 from runtime.core.store import RecoveryRequired, read, write
 
 
@@ -88,6 +87,7 @@ class Console(BaseHTTPRequestHandler):
             sid = self.path.rsplit("/", 1)[1]
             return self.respond({"session_id": sid, "messages": server.chats[sid]})
         if self.path.startswith("/api/console/chat/stop?chat_id="):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             sid = self.path.split("=")[-1]
             for task in server.tasks.values():
                 if task["result"]["session_id"] == sid:
@@ -168,7 +168,7 @@ class GDEClaw(unittest.TestCase):
         self.assertEqual(read(folder / "events.jsonl")["status"], "cancelled")
         self.assertEqual(len(self.server.tasks), 1)
         with patch.dict(os.environ, {"TL_GDECLAW_URL": ""}):
-            self.assertFalse(GDEClawAdapter.detect())
+            self.assertFalse(catalog()["gdeclaw"].matches())
             with self.assertRaisesRegex(ValueError, "本机"):
                 bind(self.work, plan)
 

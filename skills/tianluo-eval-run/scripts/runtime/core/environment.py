@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from time import monotonic
 
+from ..adapters import catalog
 from ..processes import detached, stop_tree
 from .store import RecoveryRequired, read, write
 
@@ -85,13 +86,9 @@ async def _run(trial, phase, source, folder, stage):
         "TL_OUTPUT_DIR": str(folder),
     }
     env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-    for key in (
-        "OPENCODE_CONFIG_CONTENT", "OPENCODE_SERVER_PASSWORD", "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MESSAGING_SOCKET",
-        "CLAUDE_CODE_MESSAGING_TOKEN", "TL_GDECLAW_TOKEN", "CODEAGENT_API_KEY",
-        "CODEAGENT_AUTH_TOKEN", "CODEAGENT_SNAP_TRACE_ID",
-    ):
-        env.pop(key, None)
+    for spec in catalog().values():
+        for key in spec.secrets:
+            env.pop(key, None)
     command = script_command(source)
     start = monotonic()
     with (folder / f"{phase}.log").open("ab") as log:

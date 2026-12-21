@@ -8,10 +8,11 @@ import time
 import unittest
 from pathlib import Path
 
-from cli_environment import temporary_project
+from cli_environment import isolated_environment, temporary_project
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/tianluo-eval-run/scripts"))
+from runtime.adapters import catalog
 from runtime.core.evaluator import parse_reply, validate
 from runtime.core.store import read
 
@@ -26,19 +27,22 @@ class Runtime(unittest.TestCase):
         self.run = self.root / "skills/tianluo-eval-run"
         self.cli = self.run / "scripts/run.py"
         self.tasks = self.root / "dataset"
-        self.env = dict(os.environ)
-        for name in ("TL_OPENCODE_BIN", "OPENCODE", "TL_CLAUDE_CODE_BIN", "CLAUDECODE",
-                     "CLAUDE_CODE_SESSION_ID", "CODEAGENT", "TL_CODEAGENT_BIN", "TL_GDECLAW_URL",
-                     "FIX_ID", "FIX_CASE"):
-            self.env.pop(name, None)
+        self.env = dict(isolated_environment(self.root), TL_FIXTURE="1")
         shutil.copytree(ROOT / "examples/single", self.tasks)
         shutil.copytree(ROOT / "skills/tianluo-eval-run", self.run)
         shutil.copytree(
             ROOT / "skills/tianluo-eval-analysis", self.run.parent / "tianluo-eval-analysis"
         )
-        fixture = self.cli.parent / "runtime/adapters/opencode.py"
-        shutil.copy2(ROOT / "tests/fixture_adapter.py", fixture)
+        self.adapters = self.cli.parent / "runtime/adapters"
+        shutil.copy2(ROOT / "tests/fixture_adapter.py", self.adapters / "fixture.py")
         self.asset = self.tasks / "tasks/total-001"
+
+    def add_unused_adapter(self):
+        (self.adapters / "unused.py").write_text(
+            '"""Unused driver"""\nraise RuntimeError("unexpected import")\n'
+            'class UnusedAdapter:\n    type = "unused"\n    private_dir = ".unused"\n'
+            '    signals = ("TL_UNUSED",)\n', encoding="utf-8"
+        )
 
     def call(self, *args, expect=0):
         proc = subprocess.run(
@@ -192,19 +196,13 @@ class Runtime(unittest.TestCase):
         self.assertNotIn("新题", path.read_text(encoding="utf-8-sig"))
 
     def test_cli_privacy_and_snapshot(self):
-        secret_names = (
-            "CLAUDE_CODE_MESSAGING_TOKEN",
-            "CLAUDE_CODE_MESSAGING_SOCKET",
-            "OPENCODE_SERVER_PASSWORD",
-            "OPENCODE_CONFIG_CONTENT",
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "TL_GDECLAW_TOKEN",
-            "CODEAGENT_API_KEY",
-            "CODEAGENT_AUTH_TOKEN",
-            "CODEAGENT_SNAP_TRACE_ID",
-        )
+        secret_names = {"FIXTURE_SECRET"}
+        excluded = {".git", ".fixture", ".FIXTURE-app"}
+        for spec in catalog().values():
+            secret_names.update(spec.secrets)
+            excluded.add(spec.private_dir)
+            if spec.install_dir != ".":
+                excluded.add(spec.install_dir)
         self.env.update(dict.fromkeys(secret_names, "not-for-scripts"))
         scripts = self.asset / "environment"
         scripts.mkdir()
@@ -215,12 +213,12 @@ class Runtime(unittest.TestCase):
             )
         check = (
             "import os\n"
-            f"assert not set({secret_names!r}).intersection(os.environ)\n"
+            f"assert not {secret_names!r}.intersection(os.environ)\n"
             "assert os.environ['TL_TASK_ID'] == 'total-001'\n"
         )
         (scripts / "prepare.py").write_text(
-            check + "for d in ('.git', '.claude', '.opencode', '.cac', '.gdeclaw'):\n"
-            "    os.makedirs('nested/' + d)\n", encoding="utf-8"
+            check + f"for d in {excluded!r}:\n"
+            "    os.makedirs('nested/' + d, exist_ok=True)\n", encoding="utf-8"
         )
         (scripts / "cleanup.py").write_text(check, encoding="utf-8")
         instruction = "请计算 17 + 25。\r\n只回复数字。\r\n"
@@ -239,13 +237,13 @@ class Runtime(unittest.TestCase):
         self.assertEqual((trial / "work/judge/input/instruction.md").read_bytes(), instruction.encode())
         snapshot = job / "snapshot/tasks/total-001/tests/eval-skill/SKILL.md"
         self.assertEqual(snapshot.read_bytes(), entry.read_bytes())
-        staged = trial / "work/judge/.opencode/skills/grade-sum/SKILL.md"
+        staged = trial / "work/judge/.fixture/skills/grade-sum/SKILL.md"
         self.assertEqual(staged.read_bytes(), canonical.encode())
         self.assertEqual(result(job)["evidence_path"], "trials/total-001/trial-001/target/evidence.json")
         self.assertEqual(list((trial / "target/artifacts/nested").iterdir()), [])
         self.assertTrue((trial / "target/artifacts/answer.txt").is_file())
         manifest = read(job / "manifest.json")
-        self.assertEqual(manifest["runtime_type"], "opencode")
+        self.assertEqual(manifest["runtime_type"], "fixture")
         self.assertEqual(manifest["runtime_version"], "3.2.1")
         self.assertEqual(manifest["model"], "fixture/configured")
         metrics = result(job)["metrics"]
@@ -341,15 +339,80 @@ class Runtime(unittest.TestCase):
         self.assertEqual(result(job)["verdict"], "pass")
         self.assertFalse((job / "reports").exists())
 
+    def test_one_file_adds_installation_help_execution_and_recovery(self):
+        installer = self.root / "examples/install.py"
+        installer.parent.mkdir()
+        shutil.copy2(ROOT / "examples/install.py", installer)
+        project = self.root / "新项目"
+        project.mkdir()
+        args = [sys.executable, "-B", installer, "--adapter", "fixture", "--project", project, "--only", "run"]
+        for extra in ([], ["--check"]):
+            subprocess.run([*args, *extra], env=self.env, capture_output=True, check=True, timeout=10)
+        self.cli = project / ".fixture-app/skills/tianluo-eval-run/scripts/run.py"
+        self.env["FIXTURE_SECRET"] = "private-value"
+        help_text = subprocess.check_output(
+            [sys.executable, "-B", self.cli, "adapters", "fixture"], env=self.env, encoding="utf-8",
+        )
+        self.assertIn("Offline fixture", help_text)
+        self.assertIn("TL_FIXTURE=1", help_text)
+        self.assertNotIn("private-value", help_text)
+        self.assertFalse((self.root / "events").exists())
+        job = self.start(case="blocked", expect=1)
+        self.env.pop("TL_FIXTURE")
+        self.env["FIX_CASE"] = ""
+        self.assertEqual(self.call("resume", "--job", job)["result_counts"], {"pass": 1})
+        self.assertEqual(read(job / "manifest.json")["runtime_type"], "fixture")
+        self.env["TL_FIXTURE"] = "1"
+        self.assertEqual(self.call("rejudge", "--job", job)["result_counts"], {"pass": 1})
 
-    def test_run_never_discovers_or_imports_extra_adapters(self):
-        plugin = self.cli.parent / "runtime/adapters/extra"
+    def test_run_ignores_packages_and_never_imports_unselected_drivers(self):
+        plugin = self.adapters / "extra"
         plugin.mkdir()
         (plugin / "adapter.py").write_text('raise RuntimeError("unexpected import")', encoding="ascii")
+        (self.adapters / "unfinished.py").write_text("def incomplete(", encoding="ascii")
+        self.add_unused_adapter()
         job = self.start()
         self.assertEqual(result(job)["verdict"], "pass")
         self.assertFalse((job / "config.json").exists())
         self.assertFalse((job / "trials/total-001/trial-001/metrics.json").exists())
+
+    def test_conflicting_hosts_stop_before_import(self):
+        self.add_unused_adapter()
+        self.env["TL_UNUSED"] = "1"
+        error = self.call("start", "--tasks", self.tasks, expect=2)["error"]
+        self.assertIn("歧义", error)
+        self.assertIn("fixture", error)
+        self.assertIn("unused", error)
+        self.assertFalse((self.root / "events").exists())
+
+    def test_catalog_rejects_invalid_declarations_without_running_them(self):
+        source = (self.adapters / "fixture.py").read_text(encoding="utf-8")
+        for bad in (
+            source,
+            source.replace('type = "fixture"', 'type = "bad"').replace('".fixture"', '"../outside"'),
+            source.replace('type = "fixture"', 'type = "bad"').replace('("TL_FIXTURE=1",)', 'getenv("X")'),
+        ):
+            (self.adapters / "bad.py").write_text(bad, encoding="utf-8")
+            self.assertIn("bad.py", self.call("adapters", expect=2)["error"])
+        self.assertFalse((self.root / "events").exists())
+
+    def test_missing_adapter_cannot_redirect_resume(self):
+        job = self.start(case="blocked", expect=1)
+        (self.adapters / "fixture.py").unlink()
+        self.add_unused_adapter()
+        self.env["TL_UNUSED"] = "1"
+        self.assertIn("原运行态", self.call("resume", "--job", job, expect=2)["error"])
+        self.assertEqual(self.call("status", "--job", job)["state"], "RECOVERY_REQUIRED")
+
+    def test_driver_must_match_its_declaration(self):
+        source = self.adapters / "fixture.py"
+        original = source.read_text(encoding="utf-8")
+        for change in ("FixtureAdapter.type = 'changed'", "FixtureAdapter.connect = None",
+                       "FixtureAdapter.private_dir = '.other'"):
+            source.write_text(original + "\n" + change + "\n", encoding="utf-8")
+            error = self.call("start", "--tasks", self.tasks, expect=2)
+            self.assertIn("适配器 fixture", error["error"])
+        self.assertFalse((self.root / "events").exists())
 
 
 class Contracts(unittest.TestCase):

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/tianluo-eval-run/scripts"))
-from runtime.adapters import bind
+from runtime.adapters import bind, catalog
 from runtime.adapters.opencode import OpenCodeAdapter
 
 
@@ -22,14 +22,8 @@ class HostTests(unittest.TestCase):
     def test_no_inference_from_files_path_or_pid(self):
         (self.root / ".opencode").mkdir()
         os.environ.update(PATH=str(Path(sys.executable).parent), OPENCODE_PID="42")
-        self.assertFalse(OpenCodeAdapter.detect())
+        self.assertFalse(catalog()["opencode"].matches())
         with patch("subprocess.run") as run, self.assertRaisesRegex(ValueError, "未识别"):
-            bind(self.root)
-        run.assert_not_called()
-
-    def test_conflicting_native_hosts_do_not_connect(self):
-        os.environ.update(OPENCODE="1", CLAUDECODE="1")
-        with patch("subprocess.run") as run, self.assertRaisesRegex(ValueError, "歧义"):
             bind(self.root)
         run.assert_not_called()
 

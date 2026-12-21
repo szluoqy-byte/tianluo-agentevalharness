@@ -1,38 +1,19 @@
-"""Run OpenCode locally. Only the CLI creates and continues native sessions."""
+"""OpenCode CLI
 
-import hashlib
-import json
+宿主内保留 OPENCODE=1，普通终端设置 TL_OPENCODE_BIN=opencode 或可执行文件绝对路径。支持 OpenCode 1.x。
+用 task 分派独立子会话，传回原 task_id 续聊。完整 Job 先初始化本机会话库，再按角色目录执行 opencode run --format json。
+后续用 --session 续接。模拟用户禁用工具。Judge 的 skill 回执必须指向本次快照目录。
+配置模型从 OPENCODE_CONFIG_CONTENT 读取。用 opencode export 核实会话和目录，导出异常见 result.json 的 export_errors。
+"""
+
 import os
 import re
 import subprocess
 from pathlib import Path
 
 from ..core.store import decode, write
-from .cli import (
-    CLIAdapter,
-    Event,
-    SessionExport,
-    cli_path,
-    cli_version,
-    events,
-    host_path,
-)
-
-BIN = "TL_OPENCODE_BIN"
-
-
-def _loaded(path, sid, name, expected):
-    for row in events(path):
-        part = row.get("part", {})
-        if row.get("sessionID") != sid or part.get("tool") != "skill":
-            continue
-        state = part.get("state", {})
-        directory = state.get("metadata", {}).get("dir")
-        if (row.get("type") == "tool_use" and state.get("status") == "completed"
-                and state.get("input", {}).get("name") == name and directory
-                and host_path(directory).resolve() == expected.resolve()):
-            return True
-    return False
+from . import Event, SessionExport
+from .cli import CLIAdapter, cli_version, events, host_path
 
 
 def _models(messages):
@@ -49,7 +30,8 @@ def _models(messages):
 class OpenCodeAdapter(CLIAdapter):
     type = "opencode"
     private_dir = ".opencode"
-    _loaded = staticmethod(_loaded)
+    signals = ("TL_OPENCODE_BIN", "OPENCODE=1")
+    secrets = ("OPENCODE_CONFIG_CONTENT", "OPENCODE_SERVER_PASSWORD")
 
     def __init__(self, binary, version):
         super().__init__(binary, version)
@@ -62,15 +44,11 @@ class OpenCodeAdapter(CLIAdapter):
             os.getenv(key) for key in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME",
                                        "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR")
         ]
-        self.instance_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-
-    @staticmethod
-    def detect():
-        return bool(os.getenv(BIN)) or os.getenv("OPENCODE") == "1"
+        self.instance_id = self.fingerprint(*identity)
 
     @classmethod
     def connect(cls, workspace):
-        binary = cli_path(os.getenv(BIN) or "opencode", BIN)
+        binary = cls.executable("opencode")
         version = cli_version(
             binary, r"^\s*(1\.\d+\.\d+)\b", "需要 OpenCode CLI 1.x",
         )
@@ -84,6 +62,20 @@ class OpenCodeAdapter(CLIAdapter):
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("OpenCode CLI 无法初始化本地会话，请检查 opencode session list") from exc
         return cls(binary, version)
+
+    @staticmethod
+    def _loaded(path, sid, name, expected):
+        for row in events(path):
+            part = row.get("part", {})
+            if row.get("sessionID") != sid or part.get("tool") != "skill":
+                continue
+            state = part.get("state", {})
+            directory = state.get("metadata", {}).get("dir")
+            if (row.get("type") == "tool_use" and state.get("status") == "completed"
+                    and state.get("input", {}).get("name") == name and directory
+                    and host_path(directory).resolve() == expected.resolve()):
+                return True
+        return False
 
     @staticmethod
     def _role_env(role):

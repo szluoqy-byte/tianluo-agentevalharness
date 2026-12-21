@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/tianluo-eval-run/scripts"))
-from runtime.adapters.claude_code import ClaudeCodeAdapter
-from runtime.adapters.cli import Event
+from runtime.adapters import Event
+from runtime.adapters.cli import CLIAdapter
 from runtime.core import environment
 from runtime.core.store import RecoveryRequired, write
 from runtime.core.trial import Trial
@@ -20,7 +20,7 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.job = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.task = SimpleNamespace(task_id="local", target_timeout=300, instruction="原题",
                                     user=None, prepare=None, cleanup=None)
-        self.cli = ClaudeCodeAdapter("claude", "test")
+        self.cli = CLIAdapter("fixture", "test")
         self.cli.submit = Mock()
         self.cli.wait = AsyncMock(return_value=Event("turn_end", "回答"))
         self.trial = self.open_trial()
@@ -91,7 +91,7 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
     async def test_wait_checks_cancellation_and_backs_off(self):
         folder = await self.submit()
         meta = self.trial.state["sessions"]["target"]
-        adapter = ClaudeCodeAdapter("claude", "test")
+        adapter = CLIAdapter("fixture", "test")
         cancel = Mock(side_effect=[None] * 6 + [RuntimeError("cancel")])
         with (
             patch("asyncio.sleep", new_callable=AsyncMock) as sleep,

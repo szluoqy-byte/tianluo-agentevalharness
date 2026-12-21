@@ -167,6 +167,8 @@ def local_anthropic():
         }
         (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         env = isolated_environment(home)
+        if os.name == "nt" and "CLAUDE_CODE_GIT_BASH_PATH" in os.environ:
+            env["CLAUDE_CODE_GIT_BASH_PATH"] = os.environ["CLAUDE_CODE_GIT_BASH_PATH"]
         env.update(
             HOME=str(home),
             CLAUDE_CONFIG_DIR=str(config),

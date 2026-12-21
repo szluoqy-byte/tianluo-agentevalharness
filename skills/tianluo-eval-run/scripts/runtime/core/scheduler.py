@@ -4,14 +4,15 @@ import asyncio
 from collections import Counter, deque
 from time import monotonic
 
+from ..adapters import catalog
 from .store import now, write
 
 
 async def schedule(job, config, trials):
     targets = config["target_concurrency"]
     judges = config["judge_concurrency"]
-    # The GDEClaw default workspace exposes the currently enabled Eval Skill to every chat.
-    capacity = 1 if config.get("runtime_type") == "gdeclaw" else targets + 2 * judges
+    # A shared workspace must never expose an active Judge's rules to another Target.
+    capacity = 1 if catalog()[config["runtime_type"]].serial else targets + 2 * judges
     incoming, ready = deque(), deque()
     active = {}
     blocked = []

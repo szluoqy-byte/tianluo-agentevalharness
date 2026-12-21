@@ -15,8 +15,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/tianluo-eval-run/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from runtime.adapters.cli import Event
-from runtime.adapters.opencode import OpenCodeAdapter, _loaded, _models
+from runtime.adapters import Event
+from runtime.adapters.opencode import OpenCodeAdapter, _models
 from runtime.core.dialogue import decide
 
 
@@ -61,12 +61,12 @@ class OpenCodeProtocol(unittest.TestCase):
         state = {"status": "completed", "input": {"name": "grade"}, "metadata": {"dir": str(self.work)}}
         row = {"type": "tool_use", "part": {"tool": "skill", "state": state}}
         self.event(row)
-        self.assertTrue(_loaded(self.path, "ses_a", "grade", self.work))
-        self.assertFalse(_loaded(self.path, "ses_a", "grade", self.work / "other"))
-        self.assertFalse(_loaded(self.path, "ses_b", "grade", self.work))
+        self.assertTrue(OpenCodeAdapter._loaded(self.path, "ses_a", "grade", self.work))
+        self.assertFalse(OpenCodeAdapter._loaded(self.path, "ses_a", "grade", self.work / "other"))
+        self.assertFalse(OpenCodeAdapter._loaded(self.path, "ses_b", "grade", self.work))
         state["status"] = "error"
         self.event(row)
-        self.assertFalse(_loaded(self.path, "ses_a", "grade", self.work))
+        self.assertFalse(OpenCodeAdapter._loaded(self.path, "ses_a", "grade", self.work))
 
     def test_cli_denial_wins_over_zero_exit_code_and_final_text(self):
         state = {"status": "error", "error": "The user rejected permission to use this tool."}
@@ -97,7 +97,7 @@ class NativeOpenCode(unittest.TestCase):
             work = root / "host project"
             work.mkdir()
             subprocess.run(
-                [sys.executable, str(ROOT / "examples/install_opencode.py"), "--project", str(work)],
+                [sys.executable, str(ROOT / "examples/install.py"), "--adapter", "opencode", "--project", str(work)],
                 check=True, capture_output=True, timeout=10,
             )
             shutil.copytree(ROOT / "examples/ticket", work / "ticket")

@@ -1,21 +1,23 @@
-"""Stand in for OpenCode only inside temporary Run copies. No network or LLM."""
+"""Offline fixture
+
+No network or model required."""
 
 import asyncio
 import json
 import os
 from pathlib import Path
 
-from .cli import CLIAdapter, Event, SessionExport
+from . import Event, SessionExport
+from .cli import CLIAdapter
 
 
-class OpenCodeAdapter(CLIAdapter):
-    type = "opencode"
-    private_dir = ".opencode"
+class FixtureAdapter(CLIAdapter):
+    type = "fixture"
+    private_dir = ".fixture"
+    install_dir = ".fixture-app"
+    signals = ("TL_FIXTURE=1",)
+    secrets = ("FIXTURE_SECRET",)
     configured_model = "fixture/configured"
-
-    @staticmethod
-    def detect():
-        return True
 
     @classmethod
     def connect(cls, workspace):

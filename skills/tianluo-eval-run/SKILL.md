@@ -1,6 +1,6 @@
 ---
 name: tianluo-eval-run
-description: 在 OpenCode、Claude Code、CodeAgentCLI 或本机 GDEClaw 实测天罗任务。支持对话试跑、批量执行、归档、查询、取消、恢复 Job 和历史重评。只分析已有结果时用 Analysis。
+description: 用当前宿主或指定运行态实测天罗任务。支持对话试跑、批量执行、归档、查询、取消、恢复 Job 和历史重评。只分析已有结果时用 Analysis。
 ---
 
 # 运行天罗评测
@@ -9,7 +9,7 @@ description: 在 OpenCode、Claude Code、CodeAgentCLI 或本机 GDEClaw 实测�
 
 ## 优先用宿主试跑对话
 
-OpenCode CLI 和 Claude Code CLI 支持下方的子会话试跑。CodeAgentCLI 和 GDEClaw 直接使用 Job。
+根据宿主实际提供的工具判断能否创建独立子会话。用户指定运行态或要求归档时使用 Job。
 
 用户想当场看一条或几条纯对话的判定时，只读任务目录内的普通文件，检查 `instruction.md`、可选的 `user.md` 和 `tests/eval-skill/SKILL.md`。确认内容非空，全部条件能按公开对话直接判读。若有 `task.toml`，只在它仅设置正整数 `max_user_replies` 时直接采用。
 
@@ -23,12 +23,7 @@ OpenCode CLI 和 Claude Code CLI 支持下方的子会话试跑。CodeAgentCLI �
 
 每条任务的每次试跑各用全新的 Target 和 Judge。可并行独立任务，按任务和会话 ID 匹配结果，同一对话按轮等待。无需启动脚本、轮询或写文件。
 
-| 宿主 | 新会话 | 续接 Target |
-|---|---|---|
-| OpenCode v1 | `task`，`subagent_type=general`，省略 `task_id` | `task` 传回原 `task_id` |
-| Claude Code | `Agent`，`subagent_type=general-purpose` | `SendMessage` 的 `to` 用原 `agentId` |
-
-禁止 fork 主对话或在同一上下文切换角色。
+按宿主工具说明分派，保存返回的会话 ID。例如使用 `task` 时，可用 `subagent_type=general` 新建会话，再传回原 `task_id`。使用 `Agent` 时，可用 `subagent_type=general-purpose` 新建会话，再用 `SendMessage` 向原 `agentId` 发消息。禁止 fork 主对话或在同一上下文切换角色。
 
 1. **发原题。** Target 的 prompt 只有请求原文。描述也不要泄露评测意图、路径、私有设定或答案。等本轮完成，启动回执和进度通知都不算回复。
 2. **按需补答。** 没有 `user.md` 就收下首轮回复。有则由你扮演用户，只依据设定回答实际追问，不从评分规则补充事实。只有明确授权才主动纠正。一次合并回答算一次，默认最多补答 5 次。只给原 Target 发公开答复，最后一次也等它回复。无需回答或达到上限即结束，逐轮保留双方原文。
@@ -39,6 +34,6 @@ OpenCode CLI 和 Claude Code CLI 支持下方的子会话试跑。CodeAgentCLI �
 
 ## 需要 Job 时
 
-核对外部副作用与并发安全，按[运行手册](references/usage.md)用完整 Run 目录执行。CodeAgentCLI 仅运行可信任务。GDEClaw 仅用专用的本机测试工作区，确认服务端工具权限。让宿主等待或托管 `scripts/run.py`，保留启动时的 `job_dir`。遇到 `RECOVERY_REQUIRED` 先核对 `blocked`、日志和原会话。
+核对外部副作用与并发安全，按[运行手册](references/usage.md)用完整 Run 目录执行。用 `scripts/run.py adapters` 核对可用运行态，按需加适配器 ID 查看配置、权限和隔离要求。让宿主等待或托管 `scripts/run.py`，保留启动时的 `job_dir`。遇到 `RECOVERY_REQUIRED` 先核对 `blocked`、日志和原会话。
 
 Run 自动归档对话、证据和评分。单条查 `result.json`。批量直接用命令返回的 `terminal/planned`、`result_counts` 和 `cleanup_failures` 交付概况、关键异常和 Job 路径，无需逐条抄录。`FINISHED` 只表示执行结束。需要详细统计、对比或报告时用 `tianluo-eval-analysis`。

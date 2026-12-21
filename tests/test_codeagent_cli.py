@@ -14,7 +14,7 @@ from cli_environment import isolated_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/tianluo-eval-run/scripts"))
-from runtime.adapters import bind
+from runtime.adapters import bind, catalog
 from runtime.adapters.codeagent_cli import CodeAgentCLIAdapter
 from runtime.core.job import execute
 from runtime.core.store import read
@@ -61,9 +61,9 @@ class CodeAgentCLI(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, isolated_environment(self.root), clear=True))
 
-    def test_discovery_conflicts_and_identity(self):
+    def test_discovery_and_identity(self):
         os.environ["EXE_PATH"] = sys.executable
-        self.assertFalse(CodeAgentCLIAdapter.detect())
+        self.assertFalse(catalog()["codeagent_cli"].matches())
         os.environ["CODEAGENT"] = "1"
         version = subprocess.CompletedProcess([], 0, "1.4.2.3 (codeAgentCLI)\n")
         with patch("subprocess.run", return_value=version):
@@ -77,9 +77,6 @@ class CodeAgentCLI(unittest.TestCase):
                 bind(self.root)
             os.environ["TL_CODEAGENT_BIN"] = sys.executable
             self.assertIn("new", bind(self.root)._command({"id": "s", "count": 1, "role": "target"}))
-            os.environ["TL_GDECLAW_URL"] = "http://127.0.0.1:1/api"
-            with self.assertRaisesRegex(ValueError, "歧义"):
-                bind(self.root)
 
     def test_receipts_and_failure_paths(self):
         adapter = CodeAgentCLIAdapter("codeagent", "1")

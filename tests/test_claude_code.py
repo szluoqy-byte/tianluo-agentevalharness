@@ -14,10 +14,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/tianluo-eval-run/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from runtime.adapters import bind
+from runtime.adapters import bind, catalog
 from runtime.adapters.claude_code import ClaudeCodeAdapter
-from runtime.adapters.claude_protocol import loaded, result_event, session_export
-from runtime.core.store import RecoveryRequired, copy_files
+from runtime.adapters.cli.stream_json import session_export
+from runtime.core.store import RecoveryRequired
 
 
 class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
@@ -33,15 +33,11 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
     def records(self, *rows):
         self.path.write_text("".join(json.dumps({"session_id": "one", **r}) + "\n" for r in rows), encoding="utf-8")
 
-    async def test_detection_and_conflicting_bindings(self):
+    async def test_detection_and_missing_cli(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(ClaudeCodeAdapter.detect())
+            self.assertFalse(catalog()["claude_code"].matches())
             os.environ["CLAUDECODE"] = "1"
-            self.assertTrue(ClaudeCodeAdapter.detect())
-            os.environ["TL_OPENCODE_BIN"] = "opencode"
-            with self.assertRaisesRegex(ValueError, "歧义"):
-                bind(self.root)
-            os.environ.pop("TL_OPENCODE_BIN")
+            self.assertTrue(catalog()["claude_code"].matches())
             os.environ["TL_CLAUDE_CODE_BIN"] = str(self.root / "missing")
             with self.assertRaisesRegex(ValueError, "未找到"):
                 bind(self.root)
@@ -59,7 +55,7 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
             )),
         ):
             os.environ["CLAUDE_CODE_EXECPATH"] = str(cli)
-            self.assertFalse(ClaudeCodeAdapter.detect())
+            self.assertFalse(catalog()["claude_code"].matches())
             os.environ["CLAUDE_CODE_SESSION_ID"] = "host"
             bound = bind(self.root)
             self.assertEqual(bound.binary, str(cli))
@@ -139,9 +135,11 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
     def test_only_accept_terminal_result_for_own_session(self):
         success = {"type": "result", "subtype": "success", "result": "ok", "is_error": False}
 
+        adapter = ClaudeCodeAdapter("claude", "test")
+
         def event(*rows, role="target", code=0):
             self.records(*rows)
-            return result_event(self.path, "one", self.work, role, code)
+            return adapter._result(self.path, {"id": "one", "role": role}, self.work, code)
 
         self.assertEqual(event(success).text, "ok")
         self.assertEqual(event(success, code=1).kind, "error")
@@ -158,6 +156,10 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event(tool).kind, "error")
         self.assertEqual(event(tool, success, role="user").kind, "error")
         self.assertEqual(event(tool, success).kind, "turn_end")
+        args = adapter._command({"id": "one", "role": "target", "count": 1})
+        self.assertIn("SendMessage", args[args.index("--disallowedTools") + 1].split(","))
+        call["name"] = "SendMessage"
+        self.assertEqual(event(tool, success).kind, "error")
 
     def test_judge_requires_native_receipt_and_exact_synthetic_directory(self):
         call = {"type": "tool_use", "name": "Skill", "id": "t", "input": {"skill": "grade"}}
@@ -170,8 +172,8 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         text = {"type": "text", "text": f"Base directory for this skill: {self.work}\n\n# rubric"}
         payload = {"type": "user", "isSynthetic": True, "message": {"content": [text]}}
         self.records(request, receipt, payload)
-        self.assertTrue(loaded(self.path, "one", "grade", self.work))
-        self.assertFalse(loaded(self.path, "one", "grade", self.root / "global"))
+        self.assertTrue(ClaudeCodeAdapter._loaded(self.path, "one", "grade", self.work))
+        self.assertFalse(ClaudeCodeAdapter._loaded(self.path, "one", "grade", self.root / "global"))
         for invalid in (
             [request, payload],
             [receipt, payload],
@@ -180,15 +182,7 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
             [request, dict(receipt, tool_use_result={"success": False}), payload],
         ):
             self.records(*invalid)
-            self.assertFalse(loaded(self.path, "one", "grade", self.work))
-
-    def test_private_runtime_directories_are_not_deliverables(self):
-        for name in (".opencode", ".claude", ".git", ".cac", ".gdeclaw"):
-            (self.work / name).mkdir()
-        (self.work / "ok.txt").write_text("ok", encoding="utf-8")
-        outputs = self.root / "artifacts"
-        copy_files(self.work, outputs, artifacts=True)
-        self.assertEqual(list(outputs.iterdir()), [outputs / "ok.txt"])
+            self.assertFalse(ClaudeCodeAdapter._loaded(self.path, "one", "grade", self.work))
 
     async def test_watcher_launch_failure_is_terminal_and_recoverable_without_replay(self):
         adapter = ClaudeCodeAdapter("claude", "test")
@@ -261,7 +255,8 @@ class ClaudeIntegration(unittest.TestCase):
                 [
                     sys.executable,
                     "-B",
-                    str(ROOT / "examples/install_claude.py"),
+                    str(ROOT / "examples/install.py"),
+                    "--adapter", "claude_code",
                     "--project",
                     str(work),
                 ],
@@ -293,7 +288,7 @@ class ClaudeIntegration(unittest.TestCase):
             rows = list(map(json.loads, proc.stdout.splitlines()))
             (controller,) = [r["session_id"] for r in rows if r.get("subtype") == "init"]
             skill = work / ".claude/skills/tianluo-eval-run"
-            self.assertTrue(loaded(host_log, controller, skill.name, skill))
+            self.assertTrue(ClaudeCodeAdapter._loaded(host_log, controller, skill.name, skill))
             (receipt,) = [
                 r["tool_use_result"]["stdout"]
                 for r in rows

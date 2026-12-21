@@ -1,58 +1,37 @@
-"""Use CodeAgentCLI print mode with one persistent native session per role."""
+"""CodeAgentCLI
 
-import hashlib
-import json
+使用完整 Job。CODEAGENT=1 时优先用 EXE_PATH 绝对路径，缺失时查找 codeagent。普通终端设置 TL_CODEAGENT_BIN=codeagent 或绝对路径。
+版本须包含 1.2.3 (codeAgentCLI) 形式的标识，也支持四段版本号。TL_CODEAGENT_MODEL 可覆盖模型。
+仅运行可信任务。--skip-safe-check 会跳过工作区信任对话，--permission-mode dontAsk 不代批。首轮 --session-id，后续 --sessions。
+模拟用户禁用工具。Judge 核对本地快照和同会话 init.skills 名称，只能证明可用，重要判定须复查实际调用。
+"""
+
 import os
 from pathlib import Path
 
-from .claude_protocol import result_event, session_export
-from .cli import CLIAdapter, cli_path, cli_version, events, host_path
-
-BIN = "TL_CODEAGENT_BIN"
-HOST_BIN = "EXE_PATH"
+from .cli import cli_version, events
+from .cli.stream_json import StreamJSONAdapter
 
 
-def _in_codeagent():
-    return os.getenv("CODEAGENT") == "1"
-
-
-def _loaded(path, sid, name, expected):
-    """CodeAgentCLI reports available skills on init, without a separate path receipt."""
-    if not (expected / "SKILL.md").is_file():
-        return False
-    return any(
-        row.get("type") == "system" and row.get("subtype") == "init"
-        and row.get("session_id") == sid and not row.get("parent_tool_use_id")
-        and isinstance(row.get("skills"), list) and name in row["skills"]
-        for row in events(path)
-    )
-
-
-class CodeAgentCLIAdapter(CLIAdapter):
+class CodeAgentCLIAdapter(StreamJSONAdapter):
     type = "codeagent_cli"
     private_dir = ".cac"
+    signals = ("TL_CODEAGENT_BIN", "CODEAGENT=1")
+    secrets = ("CODEAGENT_API_KEY", "CODEAGENT_AUTH_TOKEN", "CODEAGENT_SNAP_TRACE_ID")
+
+    controller_env = ("CODEAGENT_SNAP_TRACE_ID",)
+    resume_flag = "--sessions"
+    extra_args = ("--skip-safe-check",)  # Suppress the trust prompt before the JSON stream.
 
     def __init__(self, binary, version):
         super().__init__(binary, version)
-        self.model = os.getenv("TL_CODEAGENT_MODEL") or None
-        self.configured_model = self.model
-        identity = [binary, version, self.configured_model,
-                    os.getenv("CODEAGENT3_CONFIG_DIR"), str(Path.home())]
-        self.instance_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-
-    @staticmethod
-    def detect():
-        return bool(os.getenv(BIN)) or _in_codeagent()
+        self.configured_model = self.model = os.getenv("TL_CODEAGENT_MODEL") or None
+        self.instance_id = self.fingerprint(binary, version, self.model,
+                                            os.getenv("CODEAGENT3_CONFIG_DIR"), str(Path.home()))
 
     @classmethod
     def connect(cls, workspace):
-        # Bash tools can see a different PATH from the CLI that launched them.
-        command = os.getenv(BIN)
-        if not command and _in_codeagent():
-            command = os.getenv(HOST_BIN)
-            if command and not host_path(command).is_absolute():
-                raise ValueError(f"CodeAgentCLI 宿主提供的 {HOST_BIN} 必须是绝对路径")
-        binary = cli_path(command or "codeagent", BIN)
+        binary = cls.executable("codeagent", "EXE_PATH")
         version = cli_version(
             binary, r"\b([1-9]\d*\.\d+\.\d+(?:\.\d+)?)\s+\(codeAgentCLI\)",
             "需要 CodeAgentCLI 1.x 或更高版本",
@@ -60,40 +39,13 @@ class CodeAgentCLIAdapter(CLIAdapter):
         return cls(binary, version)
 
     @staticmethod
-    def _role_env(role):
-        # Keep the CLI configuration and authentication, not the controller's trace channel.
-        env = os.environ.copy()
-        env.pop("CODEAGENT_SNAP_TRACE_ID", None)
-        return env
-
-    def _command(self, meta):
-        command = [
-            self.binary,
-            "-p",
-            "--verbose",
-            "--output-format",
-            "stream-json",
-            # Print mode otherwise prompts a trust dialog on stdout before the JSON stream.
-            "--skip-safe-check",
-            "--session-id" if meta["count"] == 1 else "--sessions",
-            meta["id"],
-            "--permission-mode",
-            "dontAsk",
-        ]
-        if self.model:
-            command.extend(["--model", self.model])
-        if meta["role"] == "user":
-            command.extend(["--tools", "", "--strict-mcp-config", "--disable-slash-commands"])
-        else:
-            command.extend(["--disallowedTools", "Agent,Task,AskUserQuestion,SendMessage"])
-        return command
-
-    _loaded = staticmethod(_loaded)
-
-    @staticmethod
-    def _result(path, meta, workspace, code):
-        return result_event(path, meta["id"], workspace, meta["role"], code, host="CodeAgentCLI")
-
-    @staticmethod
-    def export(meta, dest):
-        return session_export(sorted(dest.glob("turn-*/events.jsonl")), meta["id"])
+    def _loaded(path, sid, name, expected):
+        """CodeAgentCLI reports available skills on init, without a separate path receipt."""
+        if not (expected / "SKILL.md").is_file():
+            return False
+        return any(
+            row.get("type") == "system" and row.get("subtype") == "init"
+            and row.get("session_id") == sid and not row.get("parent_tool_use_id")
+            and isinstance(row.get("skills"), list) and name in row["skills"]
+            for row in events(path)
+        )
