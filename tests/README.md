@@ -1,6 +1,6 @@
 # 验证四个 Skill
 
-在仓库根目录运行 `python3.11 -B -m unittest discover -s tests`。默认使用临时目录、模拟 CLI和本机进程，不调用外部模型。只有显式启用相应开关才跑 CLI 集成和大批量场景。固定回复能验证流程，业务质量还需要真实任务和人工抽查。
+在仓库根目录运行 `python3.11 -B -m unittest discover -s tests`。默认使用临时目录、模拟 CLI 和回环 HTTP 服务，不调用外部模型。只有显式启用相应开关才跑真实 CLI 集成和大批量场景。固定回复能验证流程，业务质量还需要真实任务和人工抽查。
 
 | 改动 | 建议核验 |
 |---|---|
@@ -70,6 +70,15 @@ OpenCode CLI 集成覆盖标准输入、指定目录、文本续聊、工具拒�
 `python3.11 -B -m unittest discover -s tests -p test_claude_code.py` 默认只运行协议和进程检查。设置 `TL_CLAUDE_INTEGRATION=1` 后额外执行一条工单。默认使用 PATH 上的 `claude`，也可设置 `TL_CLAUDE_CODE_BIN` 指向本机 CLI。完整命令见上方[宿主编排与 Job](#宿主编排与-job)。
 
 已在 Claude Code 2.1.353 验证临时项目安装和 CLI 执行。[本地 Messages 服务](claude_fixture.py)在独立配置里提供固定回复，不继承真实模型凭据。工具调用和文件写入由 CLI 完成。测试检查三会话独立、原会话续聊、模拟用户无工具、评分 Skill 路径和试次结果。真实模型的业务判断与网关兼容性仍待单独验证。
+
+## CodeAgentCLI 和 GDEClaw 协议验证
+
+默认测试包含以下两组，用例仅使用临时目录，不读取真实登录态。
+
+- [CodeAgentCLI](test_codeagent_cli.py) 用临时进程模拟 stream-json，检查宿主识别、首轮和续聊参数、初始化清单、权限拒绝、模型用量和交付物过滤。
+- [GDEClaw](test_gdeclaw.py) 在本机启动临时 HTTP 服务，检查提交、恢复、取消、临时 Skill 清理、同名保护、模拟用户工具调用拦截、重评和 Analysis 汇总。
+
+这两组测试不要求安装对应产品。接入实际版本时，先在专用测试环境跑一条负责人任务，核对会话回执和评分依据，再用工单验证交付目录与权限。
 
 ## 小样本核对
 

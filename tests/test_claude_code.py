@@ -183,7 +183,7 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(loaded(self.path, "one", "grade", self.work))
 
     def test_private_runtime_directories_are_not_deliverables(self):
-        for name in (".opencode", ".claude", ".git"):
+        for name in (".opencode", ".claude", ".git", ".cac", ".gdeclaw"):
             (self.work / name).mkdir()
         (self.work / "ok.txt").write_text("ok", encoding="utf-8")
         outputs = self.root / "artifacts"

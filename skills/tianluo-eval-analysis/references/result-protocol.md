@@ -1,10 +1,10 @@
 # Job 结果协议
 
-统计脚本读取下列 UTF-8 文件，不打开原生会话或交付物，也不依赖原任务和 CLI。任务名须在忽略大小写后唯一，能作为 Windows 文件名。拒绝链接和目录联接。`evidence_path` 只能指向本试次的 `target/evidence.json`，使用相对路径和正斜杠。
+统计脚本读取下列 UTF-8 文件，不打开原生会话或交付物，也不依赖原任务和运行服务。任务名须在忽略大小写后唯一，能作为 Windows 文件名。拒绝链接和目录联接。`evidence_path` 只能指向本试次的 `target/evidence.json`，使用相对路径和正斜杠。
 
 | 文件 | 如何使用 |
 |---|---|
-| `manifest.json` | 读取 `job_id`、`mode`（full 或 rejudge）、`repeat`、CLI 信息、创建时间和任务列表。任务包含 `task_id`、`input_hash`、`eval_hash`。 |
+| `manifest.json` | 读取 `job_id`、`mode`（full 或 rejudge）、`repeat`、运行态信息、创建时间和任务列表。任务包含 `task_id`、`input_hash`、`eval_hash`。 |
 | `status.json` | 核对 `job_id`、`state`、`planned` 和 `terminal`。计划数等于任务数乘重复次数。 |
 | `trials/<task_id>/<trial_id>/result.json` | 按任务和 `repeat_index` 对齐。计数以 `phase=TERMINAL` 的试次为准。仅 `outcome=COMPLETED` 可给出判定与评分。直接读 `reason` 和 `metrics`，耗时以秒计，Token 按角色和指标分开。 |
 

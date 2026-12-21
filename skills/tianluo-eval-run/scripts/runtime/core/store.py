@@ -76,8 +76,8 @@ def replace(source, destination):
             time.sleep(delay)
 
 
-def write(path: Path, value: dict):
-    data = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+def write(path: Path, value: dict, *, indent=2):
+    data = json.dumps(value, ensure_ascii=False, indent=indent, allow_nan=False) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
@@ -115,7 +115,7 @@ def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
     """Copy ordinary files only. Never follow session-supplied links into other trials."""
     if is_link(source) or not source.is_dir() or is_link(dest):
         raise ValueError(f"不是有效目录: {source}")
-    excluded = {".git", ".opencode", ".claude"} if artifacts else set()
+    excluded = {".git", ".opencode", ".claude", ".cac", ".gdeclaw"} if artifacts else set()
 
     def fail(error):
         # An unreadable directory cannot be treated as an empty delivery.

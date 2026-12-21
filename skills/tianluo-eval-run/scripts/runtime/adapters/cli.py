@@ -87,6 +87,7 @@ class CLIAdapter:
         command = self._command(meta)
         (folder / "prompt.txt").write_text(text, encoding="utf-8", newline="")
         env = self._role_env(meta["role"])
+        env.pop("TL_GDECLAW_TOKEN", None)
         env["PWD"] = meta["directory"]
         try:
             self._processes[meta["id"]] = subprocess.Popen(

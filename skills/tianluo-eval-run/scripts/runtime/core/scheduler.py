@@ -10,7 +10,8 @@ from .store import now, write
 async def schedule(job, config, trials):
     targets = config["target_concurrency"]
     judges = config["judge_concurrency"]
-    capacity = targets + 2 * judges
+    # The GDEClaw default workspace exposes the currently enabled Eval Skill to every chat.
+    capacity = 1 if config.get("runtime_type") == "gdeclaw" else targets + 2 * judges
     incoming, ready = deque(), deque()
     active = {}
     blocked = []

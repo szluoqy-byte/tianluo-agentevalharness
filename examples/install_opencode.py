@@ -9,7 +9,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "skills"
 ENTRIES = {"design": "create", "review": "validate", "run": "run", "analysis": "analyze"}
-PROJECT_DIRS = {"OpenCode": ".opencode", "Claude Code": ".claude"}
+PROJECT_DIRS = {"OpenCode": ".opencode", "Claude Code": ".claude", "CodeAgentCLI": ".cac", "GDEClaw": "."}
 
 
 def linked(path):

@@ -1,6 +1,6 @@
 # Windows 使用与验证
 
-以下命令在原生 Windows 的 PowerShell 7 或 Windows PowerShell 5.1 中执行。从仓库根目录开始。Python、模型 CLI 和项目使用同一套文件系统路径。使用 WSL 时，把三者都放在 WSL 环境中，按 [README](README.md) 的 Linux 示例操作。
+以下命令在原生 Windows 的 PowerShell 7 或 Windows PowerShell 5.1 中执行。从仓库根目录开始。Python、运行态和项目使用同一套文件系统路径。使用 WSL 时，把三者都放在 WSL 环境中，按 [README](README.md) 的 Linux 示例操作。
 
 ## 1. 离线自检
 
@@ -16,11 +16,11 @@ $env:TL_LARGE_TESTS = '0'
 py -3 -X utf8 -B -m unittest discover -s tests
 ```
 
-看到 `OK` 表示所选测试通过。未启用的 CLI 集成用例会显示 `skipped`。本步使用临时文件、模拟 CLI和本机进程，不调用模型。Windows 下会额外检查目录联接。
+看到 `OK` 表示所选测试通过。未启用的 CLI 集成用例会显示 `skipped`。本步使用临时文件、模拟 CLI、本机 HTTP 服务和本机进程，不调用模型。Windows 下会额外检查目录联接。
 
 ## 2. 安装到已有项目
 
-把 `$Project` 换成已有项目的根目录。在两组命令中任选一组，安装路径可含中文和空格。两个平台也可分别安装。
+按运行态选择一组命令。把示例路径换成已有项目或专用工作区路径，路径可含中文和空格。
 
 **OpenCode**
 
@@ -38,6 +38,27 @@ py -3 -X utf8 $Installer --project $Project --check
 $Project = 'D:\项目\天罗 验收'
 $Installer = '.\examples\install_claude.py'
 $Skills = Join-Path $Project '.claude\skills'
+py -3 -X utf8 $Installer --project $Project
+py -3 -X utf8 $Installer --project $Project --check
+```
+
+**CodeAgentCLI**
+
+```powershell
+$Project = 'D:\项目\天罗 验收'
+$Installer = '.\examples\install_codeagent.py'
+$Skills = Join-Path $Project '.cac\skills'
+py -3 -X utf8 $Installer --project $Project
+py -3 -X utf8 $Installer --project $Project --check
+```
+
+**GDEClaw**
+
+```powershell
+$env:GDECLAW_HOME = 'D:\评测专用\GDEClaw'
+$Project = Join-Path $env:GDECLAW_HOME 'workspaces\default'
+$Installer = '.\examples\install_gdeclaw.py'
+$Skills = Join-Path $Project 'skills'
 py -3 -X utf8 $Installer --project $Project
 py -3 -X utf8 $Installer --project $Project --check
 ```
@@ -80,11 +101,9 @@ py -3 -X utf8 (Join-Path $Skills 'tianluo-eval-review\scripts\validate.py') $Dat
 
 如果只想试对话，可以让宿主「用 tianluo-eval-run 试跑 demo-eval/tasks/owner-001，给我实际问答与评分」。这种方式不会生成 Job。要验证以下归档流程，直接使用下面的 Job 请求，避免重复调用。
 
-按所用平台检查 `opencode --version` 或 `claude --version`，然后在目标项目中打开已认证的会话。推荐使用原生 Windows CLI。在会话里直接请求「用 tianluo-eval-run 跑一次 demo-eval，执行和评分并发都为 1，完成后给我 Job 路径和报告」。**本步会使用已配置模型，可能计费。**
+先检查所用 CLI 的版本或启动本机 GDEClaw 服务，再打开已认证的会话。在会话里直接请求「用 tianluo-eval-run 跑一次 demo-eval，执行和评分并发都为 1，完成后给我 Job 路径和报告」。**本步会使用已配置模型，可能计费。**
 
-Job 按宿主的环境标识选择 CLI，也可通过 `TL_OPENCODE_BIN` 或 `TL_CLAUDE_CODE_BIN` 指定路径。一次只指定一个平台。查看 `manifest.json` 的 `runtime_type`，应为 `opencode` 或 `claude_code`。
-
-从普通 PowerShell 直接启动时，按 [OpenCode](skills/tianluo-eval-run/references/opencode.md) 或 [Claude Code](skills/tianluo-eval-run/references/claude-code.md) 的本地 CLI 示例执行。
+每次只选择一种运行态。从普通 PowerShell 直接启动时，按 [OpenCode](skills/tianluo-eval-run/references/opencode.md)、[Claude Code](skills/tianluo-eval-run/references/claude-code.md)、[CodeAgentCLI](skills/tianluo-eval-run/references/codeagent-cli.md) 或 [GDEClaw](skills/tianluo-eval-run/references/gdeclaw.md) 的说明配置并启动。核对 Job 清单 `manifest.json` 中的 `runtime_type`，对应值分别为 `opencode`、`claude_code`、`codeagent_cli` 或 `gdeclaw`。
 
 ## 5. 查询、分析与恢复
 

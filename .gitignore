@@ -9,4 +9,6 @@ __pycache__/
 /jobs/
 /.opencode/tianluo-backups/
 /.claude/tianluo-backups/
+/.cac/tianluo-backups/
+/tianluo-backups/
 .env

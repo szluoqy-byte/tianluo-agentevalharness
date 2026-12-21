@@ -73,7 +73,7 @@ class Trial:
             raise Cancelled("用户已请求取消")
 
     async def ask(self, role, text):
-        """One durable CLI submission per role and public conversation position."""
+        """One durable submission per role and public conversation position."""
         self.check_cancel()
         sessions = self.state["sessions"]
         work = self.cwd(role)
@@ -88,7 +88,7 @@ class Trial:
             meta.update(position=position, count=meta["count"] + 1)
             self.checkpoint()
             try:
-                self.adapter.submit(meta, self.turn(role), text)
+                await asyncio.to_thread(self.adapter.submit, meta, self.turn(role), text)
             except (ValueError, OSError, RuntimeError) as exc:
                 raise RecoveryRequired(f"{role} 提交未确认，禁止重发") from exc
         elif (self.turn(role) / "prompt.txt").read_bytes() != text.encode("utf-8"):
@@ -146,7 +146,7 @@ class Trial:
         elif self.phase in ("EXECUTING", "EVALUATING", "COLLECTING", "PERSISTING"):
             for role, meta in self.state["sessions"].items():
                 if meta["role"] != role or meta["directory"] != str(self.cwd(role)):
-                    raise RecoveryRequired("CLI 会话与工作目录不匹配")
+                    raise RecoveryRequired("会话与工作目录不匹配")
                 self.adapter.confirm(meta, self.turn(role))
         self.result.pop("recovery_reason", None)
 

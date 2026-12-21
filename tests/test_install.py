@@ -13,6 +13,19 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTRIES = {"design": "create", "review": "validate", "run": "run", "analysis": "analyze"}
 
 
+class AdditionalInstallers(unittest.TestCase):
+    def test_codeagent_and_gdeclaw(self):
+        for name, folder in (("codeagent", ".cac"), ("gdeclaw", ".")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                project = Path(tmp)
+                command = [sys.executable, "-B", ROOT / f"examples/install_{name}.py", "--project", tmp]
+                subprocess.run(command, check=True, capture_output=True)
+                subprocess.run([*command, "--check"], check=True, capture_output=True)
+                dest = project / folder / "skills"
+                self.assertEqual({s.name for s in dest.iterdir()}, {"tianluo-eval-" + role for role in ENTRIES})
+                self.assertFalse((project / "skill.json").exists())
+
+
 class InstallationTests(unittest.TestCase):
     platform = "opencode"
 

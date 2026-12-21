@@ -28,7 +28,8 @@ class Runtime(unittest.TestCase):
         self.tasks = self.root / "dataset"
         self.env = dict(os.environ)
         for name in ("TL_OPENCODE_BIN", "OPENCODE", "TL_CLAUDE_CODE_BIN", "CLAUDECODE",
-                     "CLAUDE_CODE_SESSION_ID", "FIX_ID", "FIX_CASE"):
+                     "CLAUDE_CODE_SESSION_ID", "CODEAGENT", "TL_CODEAGENT_BIN", "TL_GDECLAW_URL",
+                     "FIX_ID", "FIX_CASE"):
             self.env.pop(name, None)
         shutil.copytree(ROOT / "examples/single", self.tasks)
         shutil.copytree(ROOT / "skills/tianluo-eval-run", self.run)
@@ -199,6 +200,10 @@ class Runtime(unittest.TestCase):
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
             "CLAUDE_CODE_OAUTH_TOKEN",
+            "TL_GDECLAW_TOKEN",
+            "CODEAGENT_API_KEY",
+            "CODEAGENT_AUTH_TOKEN",
+            "CODEAGENT_SNAP_TRACE_ID",
         )
         self.env.update(dict.fromkeys(secret_names, "not-for-scripts"))
         scripts = self.asset / "environment"
@@ -214,7 +219,7 @@ class Runtime(unittest.TestCase):
             "assert os.environ['TL_TASK_ID'] == 'total-001'\n"
         )
         (scripts / "prepare.py").write_text(
-            check + "for d in ('.git', '.claude', '.opencode'):\n"
+            check + "for d in ('.git', '.claude', '.opencode', '.cac', '.gdeclaw'):\n"
             "    os.makedirs('nested/' + d)\n", encoding="utf-8"
         )
         (scripts / "cleanup.py").write_text(check, encoding="utf-8")

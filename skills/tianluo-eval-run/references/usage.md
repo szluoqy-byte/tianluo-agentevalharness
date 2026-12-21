@@ -1,6 +1,13 @@
 # 运行需要归档的任务
 
-纯对话试跑见 [Run](../SKILL.md)。文件交付、脚本、重复执行、计时、报告和重评使用 Job。每个 Job 只用一种 CLI。根据当前宿主选择 [OpenCode](opencode.md) 或 [Claude Code](claude-code.md)。普通终端按对应说明指定命令。
+纯对话试跑见 [Run](../SKILL.md)。文件交付、脚本、重复执行、计时、报告和重评使用 Job。每个 Job 只用一种运行态。先确认当前宿主，普通终端按下表指定。多个标识冲突时停止，禁止猜测运行态。
+
+| 运行态 | 宿主标识或显式配置 |
+|---|---|
+| [OpenCode CLI](opencode.md) | `OPENCODE=1` 或 `TL_OPENCODE_BIN` |
+| [Claude Code CLI](claude-code.md) | `CLAUDECODE=1`、`CLAUDE_CODE_SESSION_ID` 或 `TL_CLAUDE_CODE_BIN` |
+| [CodeAgentCLI](codeagent-cli.md) | `CODEAGENT=1` 或 `TL_CODEAGENT_BIN` |
+| [GDEClaw](gdeclaw.md) | 显式设置 `TL_GDECLAW_URL` 指向本机服务 |
 
 ## 启动
 
@@ -20,7 +27,7 @@ py -3 -X utf8 $Run start --tasks $Dataset
 命令在前台执行。需要后台运行时用宿主的后台任务功能，保留工作目录和终端输出，收到完成通知后查看结果。启动时标准错误输出 `job_dir=绝对路径`，结束时标准输出为含 `job_dir` 的 UTF-8 JSON。不要因等待较久重发命令。
 
 - 默认在当前目录的 `jobs/<job_id>/` 保存快照和结果。用 `--workspace` 指定其他已有目录。
-- 每条执行一次，用 `--repeat` 增加次数。执行和评分并发默认分别为 10 和 5。共享业务环境可能互相影响时，先确认隔离方式，必要时加 `--target-concurrency 1 --judge-concurrency 1`。
+- 每条执行一次，用 `--repeat` 增加次数。CLI 执行和评分并发默认分别为 10 和 5。共享业务环境可能互相影响时，先确认隔离方式，必要时加 `--target-concurrency 1 --judge-concurrency 1`。GDEClaw 共享同一 Skill 目录，按试次串行执行。
 - `--target-timeout` 和 `--judge-timeout` 按秒覆盖任务时限。执行计时包含模拟用户和所有补答，不含排队。
 
 ## 任务选项
@@ -38,7 +45,7 @@ py -3 -X utf8 $Run start --tasks $Dataset
 
 环境脚本可用当前 Python 的 `.py`、PowerShell 的 `.ps1` 或 Bash 的 `.sh`。Windows 优先使用 pwsh，Windows PowerShell 5.1 的中文脚本需带 BOM。Bash 脚本使用 LF，Windows 可用 Git for Windows。
 
-脚本在 `work/target/` 运行，提供 `TL_JOB_ID`、`TL_TASK_ID`、`TL_TRIAL_ID`、`TL_TASK_DIR`、`TL_WORK_DIR` 和 `TL_OUTPUT_DIR`。输出目录中的 `prepare.json`、`cleanup.json` 和同名日志由 Run 写入。Run 会移除两种 CLI 的已知凭据变量，归档交付物时跳过链接、特殊文件、`.git`、`.opencode` 和 `.claude` 目录。脚本仍能访问本机文件和其他变量，请用独立测试账号。
+脚本在 `work/target/` 运行，提供 `TL_JOB_ID`、`TL_TASK_ID`、`TL_TRIAL_ID`、`TL_TASK_DIR`、`TL_WORK_DIR` 和 `TL_OUTPUT_DIR`。输出目录中的 `prepare.json`、`cleanup.json` 和同名日志由 Run 写入。Run 会移除已知凭据变量，归档交付物时跳过链接、特殊文件、`.git`、`.opencode`、`.claude`、`.cac` 和 `.gdeclaw` 目录。脚本仍能访问本机文件和其他变量，请用独立测试账号。
 
 ## 查询、取消、恢复和重评
 
@@ -52,7 +59,7 @@ py -3 -X utf8 $Run start --tasks $Dataset
 | 按原规则重评 | `python3.11 "$RUN" rejudge --job "$JOB"` |
 | 按新规则重评 | `python3.11 "$RUN" rejudge --job "$JOB" --tasks "$DATASET"` |
 
-取消后核对终态。若执行进程已退出，恢复后继续取消。恢复会检查写锁、快照、原 CLI 和会话，沿用截止时间。已结束的 Job 直接返回。遇到 `RECOVERY_REQUIRED` 时，先看 `blocked` 和对应试次的回执。未确认原轮次、环境脚本退出或会话停止时，保留工作目录，不重发、不擅自清理。
+取消后核对终态。若执行进程已退出，恢复后继续取消。恢复会检查写锁、快照、原运行态和会话，沿用截止时间。已结束的 Job 直接返回。遇到 `RECOVERY_REQUIRED` 时，先看 `blocked` 和对应试次的回执。未确认原轮次、环境脚本退出或会话停止时，保留工作目录，不重发、不擅自清理。
 
 重评只为已结束的 Job 创建新 Job，沿用原任务 ID、重复次数和原始证据。指定新规则时须保留相同任务 ID 集合。只调用 Judge，不重跑 Target、模拟用户或环境。仅重新统计时调用 Analysis。
 
@@ -64,7 +71,7 @@ Run 自动保存进度、会话、证据和评分。Target 只完成原题，模
 - Eval Skill 内的 `scripts/check.py` 是纯脚本评分入口。由 Judge 按 Skill 说明调用，Run 只采信脚本写出的 `work/judge/output/reward.json`。取证脚本使用其他名称，如 `scripts/extract.py`。
 - 评分缺失、格式无效或无法核实 Skill 加载时记评估异常。确认未交付按业务规则评分。必要证据采集失败时仅说明缺口，完整评测记评估异常，历史重评记证据不足，均不补零。
 
-命令返回的状态与 `status.json` 一致。`terminal/planned` 表示进度，`result_counts` 只统计已结束试次的 pass、fail 和各类异常或取消，`cleanup_failures` 单列清理失败数。`FINISHED` 只表示全部试次结束。需要细查时看 `manifest.json` 的计划、CLI、版本和配置模型，按 `trials/<任务名>/trial-001/` 定位试次。
+命令返回的状态与 `status.json` 一致。`terminal/planned` 表示进度，`result_counts` 只统计已结束试次的 pass、fail 和各类异常或取消，`cleanup_failures` 单列清理失败数。`FINISHED` 只表示全部试次结束。需要细查时看 `manifest.json` 的计划、运行态、版本和配置模型，按 `trials/<任务名>/trial-001/` 定位试次。
 
 - `result.json` 给出判定、原因、异常和清理状态。`metrics.actual_models` 列出各角色实际使用的模型。重评只记录本次 Judge。
 - `target/` 包含原始请求、公开回复、多轮对话、交付物和证据索引。`<角色>/session/turn-*/` 保存各轮本地记录。模拟用户会话和 `checkpoint.json` 含私有信息，不公开分发。

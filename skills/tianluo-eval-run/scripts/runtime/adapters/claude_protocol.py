@@ -1,4 +1,4 @@
-"""Interpret native Claude Code stream-json. Never score task contents here."""
+"""Interpret Claude Code and CodeAgentCLI stream-json. Never score task contents here."""
 
 from .cli import Event, SessionExport, events, host_path
 
@@ -48,21 +48,21 @@ def blocks(event):
         yield from (part for part in content if isinstance(part, dict))
 
 
-def result_event(path, sid, workspace, role, code):
+def result_event(path, sid, workspace, role, code, *, host="Claude Code"):
     """Only a terminal result for this session is a turn, never tool progress."""
 
     def error(reason):
         return Event("error", reason)
 
     if not path.is_file():
-        return error(f"Claude Code 未生成记录，退出码 {code}")
+        return error(f"{host} 未生成记录，退出码 {code}")
     result = None
     for row in events(path):
         if row.get("session_id") not in (None, sid):
-            return error("Claude Code 返回了其他会话的记录")
+            return error(f"{host} 返回了其他会话的记录")
         if row.get("type") == "system" and row.get("subtype") == "init":
             if row.get("cwd") and host_path(row["cwd"]).resolve() != workspace.resolve():
-                return error("Claude Code 工作目录不匹配")
+                return error(f"{host} 工作目录不匹配")
             if role == "user" and row.get("tools"):
                 return error("模拟用户会话未禁用全部工具")
         if row.get("type") == "assistant":
@@ -71,8 +71,8 @@ def result_event(path, sid, workspace, role, code):
                     continue
                 if role == "user":
                     return error("模拟用户不能调用工具")
-                if part.get("name") in {"AskUserQuestion", "Task", "Agent"}:
-                    return error("Claude Code 请求了禁用的工具")
+                if part.get("name") in {"AskUserQuestion", "Task", "Agent", "SendMessage"}:
+                    return error(f"{host} 请求了禁用的工具")
         if row.get("type") == "result":
             if (
                 result is not None
@@ -80,16 +80,16 @@ def result_event(path, sid, workspace, role, code):
                 or row.get("parent_tool_use_id")
                 or row.get("isSynthetic")
             ):
-                return error("Claude Code 结果无法唯一归属")
+                return error(f"{host} 结果无法唯一归属")
             result = row
     if result and result.get("permission_denials"):
         denied = result["permission_denials"][0]
         tool = denied.get("tool_name") if isinstance(denied, dict) else None
         return Event("permission", tool.lower() if isinstance(tool, str) else "")
     if code or not result or result.get("is_error") or result.get("subtype") != "success":
-        return error(f"Claude Code 未成功结束，退出码 {code}，请检查授权、模型与原生记录")
+        return error(f"{host} 未成功结束，退出码 {code}，请检查授权、模型与原生记录")
     if not isinstance(result.get("result"), str):
-        return error("Claude Code 缺少最终回复")
+        return error(f"{host} 缺少最终回复")
     return Event("turn_end", result["result"])
 
 
