@@ -52,7 +52,8 @@ def summarize(job):
     models = defaultdict(list)
     for row in rows:
         for role, names in row["metrics"].get("actual_models", {}).items():
-            models[role].extend(names)
+            if job["mode"] != "rejudge" or role == "judge":
+                models[role].extend(names)
     usage = defaultdict(list)
     for row in terminal:
         for key, value in tokens(row["metrics"].get("token_usage")):
@@ -61,7 +62,7 @@ def summarize(job):
         job,
         planned=n,
         terminal=len(terminal),
-        partial=len(terminal) < n,
+        partial=len(terminal) < n or job["state"] not in {"FINISHED", "CANCELLED"},
         isolation_note=ISOLATION,
         passed=passed,
         failed=count - passed,
@@ -103,6 +104,14 @@ def exclusion(a, b, old_tasks, new_tasks):
     return None
 
 
+def trial_state(row):
+    if row is None:
+        return None
+    if row["phase"] != "TERMINAL":
+        return row["phase"]
+    return (row["verdict"] or row["outcome"]).upper()
+
+
 def compare(old, new):
     def index(job):
         return {(r["task_id"], r["repeat_index"]): r for r in job["trials"]}
@@ -118,22 +127,12 @@ def compare(old, new):
         pair = {
             "task_id": task,
             "repeat_index": number,
+            "baseline": trial_state(a),
+            "candidate": trial_state(b),
             "excluded_reason": reason,
             "transition": None,
             "reward_delta": None,
         }
-        for label, row in (("baseline", a), ("candidate", b)):
-            pair[label] = (
-                None
-                if row is None
-                else (
-                    row["verdict"].upper()
-                    if valid(row)
-                    else row["outcome"]
-                    if row["phase"] == "TERMINAL"
-                    else row["phase"]
-                )
-            )
         if reason:
             rejected[reason] += 1
         else:

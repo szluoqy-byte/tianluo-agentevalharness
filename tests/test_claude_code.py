@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -15,10 +14,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/tianluo-eval-run/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from runtime.adapters import registry
-from runtime.adapters.claude_code.adapter import ClaudeCodeAdapter
-from runtime.adapters.claude_code.protocol import loaded, result_event, session_export
-from runtime.core.store import copy_files
+from runtime.adapters import bind
+from runtime.adapters.claude_code import ClaudeCodeAdapter
+from runtime.adapters.claude_protocol import loaded, result_event, session_export
+from runtime.core.store import RecoveryRequired, copy_files
 
 
 class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
@@ -36,16 +35,16 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
 
     async def test_detection_and_conflicting_bindings(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(ClaudeCodeAdapter.detect(self.root))
+            self.assertFalse(ClaudeCodeAdapter.detect())
             os.environ["CLAUDECODE"] = "1"
-            self.assertTrue(ClaudeCodeAdapter.detect(self.root))
-            os.environ["TL_OPENCODE_URL"] = "http://127.0.0.1:4096"
+            self.assertTrue(ClaudeCodeAdapter.detect())
+            os.environ["TL_OPENCODE_BIN"] = "opencode"
             with self.assertRaisesRegex(ValueError, "歧义"):
-                await registry.bind(self.root)
-            os.environ.pop("TL_OPENCODE_URL")
+                bind(self.root)
+            os.environ.pop("TL_OPENCODE_BIN")
             os.environ["TL_CLAUDE_CODE_BIN"] = str(self.root / "missing")
             with self.assertRaisesRegex(ValueError, "未找到"):
-                await registry.bind(self.root)
+                bind(self.root)
 
     async def test_host_binary_without_path_and_explicit_override(self):
         cli = self.root / "host CLI.exe"
@@ -60,15 +59,15 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
             )),
         ):
             os.environ["CLAUDE_CODE_EXECPATH"] = str(cli)
-            self.assertFalse(ClaudeCodeAdapter.detect(self.root))
+            self.assertFalse(ClaudeCodeAdapter.detect())
             os.environ["CLAUDE_CODE_SESSION_ID"] = "host"
-            bound = await registry.bind(self.root)
+            bound = bind(self.root)
             self.assertEqual(bound.binary, str(cli))
             os.environ["CLAUDE_CODE_EXECPATH"] = "relative/path"
             with self.assertRaisesRegex(ValueError, "绝对路径"):
-                await registry.bind(self.root)
+                bind(self.root)
             os.environ["TL_CLAUDE_CODE_BIN"] = str(cli)
-            self.assertEqual((await registry.bind(self.root)).instance_id, bound.instance_id)
+            self.assertEqual((bind(self.root)).instance_id, bound.instance_id)
 
     def test_configuration_precedence_and_binding(self):
         def adapter():
@@ -77,23 +76,21 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         config = self.root / "settings.json"
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root)}, clear=True):
             original = adapter()
-            self.assertIsNone(original.model_config["model"])
+            self.assertIsNone(original.configured_model)
             config.write_text('{"model":"configured","env":{"ANTHROPIC_API_KEY":"private"}}', encoding="utf-8")
             configured = adapter()
             self.assertEqual(configured.runtime_version, "2.1.0")
-            self.assertEqual(configured.instance_id, original.instance_id)
-            self.assertEqual(
-                configured.model_config, {"claude_code_version": "2.1.0", "model": "configured"}
-            )
-            meta = {"id": "one", "role": "target", "turns": []}
+            self.assertNotEqual(configured.instance_id, original.instance_id)
+            self.assertEqual(configured.configured_model, "configured")
+            meta = {"id": "one", "role": "target", "count": 1}
             self.assertNotIn("--model", configured._command(meta))
             config.write_text('{"model":"alias","env":{"ANTHROPIC_MODEL":"from-settings-env"}}', encoding="utf-8")
-            self.assertEqual(adapter().model_config["model"], "from-settings-env")
+            self.assertEqual(adapter().configured_model, "from-settings-env")
             os.environ["ANTHROPIC_MODEL"] = "from-process"
-            self.assertEqual(adapter().model_config["model"], "from-process")
+            self.assertEqual(adapter().configured_model, "from-process")
             os.environ["TL_CLAUDE_CODE_MODEL"] = "explicit"
             explicit = adapter()
-            self.assertEqual(explicit.model_config["model"], "explicit")
+            self.assertEqual(explicit.configured_model, "explicit")
             args = explicit._command(meta)
             self.assertEqual(args[args.index("--model") + 1], "explicit")
 
@@ -104,9 +101,9 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"HOME": str(self.root), "USERPROFILE": str(self.root)}, clear=True):
             for text in ("malformed", '{"env":"invalid","model":123}', '{"model":"  "}'):
                 config.write_text(text, encoding="utf-8")
-                self.assertIsNone(ClaudeCodeAdapter("claude", "2").model_config["model"])
+                self.assertIsNone(ClaudeCodeAdapter("claude", "2").configured_model)
             config.write_text('{"model":"from-home"}', encoding="utf-8")
-            self.assertEqual(ClaudeCodeAdapter("claude", "2").model_config["model"], "from-home")
+            self.assertEqual(ClaudeCodeAdapter("claude", "2").configured_model, "from-home")
 
     def test_session_export_tracks_models_per_turn_and_ignores_unrelated_events(self):
         self.records(
@@ -144,12 +141,14 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
 
         def event(*rows, role="target", code=0):
             self.records(*rows)
-            return result_event(self.path, "one", "receipt", self.work, role, code)
+            return result_event(self.path, "one", self.work, role, code)
 
         self.assertEqual(event(success).text, "ok")
         self.assertEqual(event(success, code=1).kind, "error")
         self.assertEqual(event(success, success).kind, "error")
         self.assertEqual(event(dict(success, session_id="two")).kind, "error")
+        self.assertEqual(event(dict(success, parent_tool_use_id="child")).kind, "error")
+        self.assertEqual(event(dict(success, isSynthetic=True)).kind, "error")
         self.assertEqual(event(dict(success, is_error=True)).kind, "error")
         denied = [{"tool_name": "Bash", "tool_input": {"command": "private"}}]
         error = event(dict(success, permission_denials=denied))
@@ -191,7 +190,20 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         copy_files(self.work, outputs, artifacts=True)
         self.assertEqual(list(outputs.iterdir()), [outputs / "ok.txt"])
 
-    async def test_stop_after_worker_reconnect_no_replay(self):
+    async def test_watcher_launch_failure_is_terminal_and_recoverable_without_replay(self):
+        adapter = ClaudeCodeAdapter("claude", "test")
+        meta = {"id": "one", "role": "target", "directory": str(self.work), "count": 1}
+        folder = self.root / "turn-001"
+        with patch("subprocess.Popen", side_effect=OSError("launch failed")) as launch:
+            adapter.submit(meta, folder, "ask")
+            self.assertEqual((await adapter.wait(meta, folder, lambda: None)).kind, "error")
+            later = ClaudeCodeAdapter("claude", "test")
+            later.confirm(meta, folder)
+            self.assertEqual((await later.wait(meta, folder, lambda: None)).kind, "error")
+            await later.stop(meta, folder)
+            launch.assert_called_once()
+
+    async def test_stop_after_reconnect_no_replay(self):
         # A sleeping executable stands in for one in-flight turn. It never calls a model.
         exe = self.root / "local cli.py"
         exe.write_text(
@@ -204,34 +216,33 @@ class ClaudeProtocol(unittest.IsolatedAsyncioTestCase):
         )
         first = ClaudeCodeAdapter(str(exe), "test")
         first._command = lambda meta: [sys.executable, str(exe)]
-        sid = await first.create_session("target", self.work, "create")
-        self.assertEqual(await first.find_session("target", self.work, "create"), sid)
-        self.assertIsNone(await first.find_session("user", self.work, "create"))
+        meta = {"id": "one", "role": "target", "directory": str(self.work), "count": 1}
+        folder = self.root / "turn-001"
         host = {
             "CLAUDE_CODE_SESSION_ID": "controller",
             "CLAUDE_CODE_MESSAGING_TOKEN": "host-only",
             "ANTHROPIC_API_KEY": "test-only",
         }
         with patch.dict(os.environ, host):
-            await first.submit(sid, self.work, "private", "initial")
+            first.submit(meta, folder, "private")
             self.assertEqual(os.environ["CLAUDE_CODE_SESSION_ID"], "controller")
         try:
             async with asyncio.timeout(4):
                 while not (self.work / "requests").is_file():
                     await asyncio.sleep(0.05)
             later = ClaudeCodeAdapter(str(exe), "test")
-            self.assertTrue(await later.restore_submission(sid, self.work, "initial"))
-            self.assertFalse(await later.restore_submission(sid, self.work, "lost"))
-            self.assertIsNone(await later.poll(sid, self.work))
-            with self.assertRaises(ValueError):
-                await later.poll("other", self.work)
-            with self.assertRaises(RuntimeError):
-                await later.submit(sid, self.work, "another", "duplicate")
-            self.assertTrue(await later.stop(sid, self.work))
+            later.confirm(meta, folder)
+            with self.assertRaises(RecoveryRequired):
+                later.confirm(meta, self.root / "lost")
+            with self.assertRaises(RecoveryRequired):
+                later.confirm(dict(meta, id="other"), folder)
+            with self.assertRaises(FileExistsError):
+                later.submit(meta, folder, "duplicate")
+            await later.stop(meta, folder)
             self.assertEqual((self.work / "requests").read_text(encoding="utf-8-sig"), "one")
-            self.assertEqual((await later.poll(sid, self.work)).kind, "error")
+            self.assertEqual((await later.wait(meta, folder, lambda: None)).kind, "error")
         finally:
-            self.assertTrue(await first.stop(sid, self.work))
+            await first.stop(meta, folder)
 
 
 @unittest.skipUnless(os.getenv("TL_CLAUDE_INTEGRATION") == "1", "requires Claude Code CLI")
@@ -274,7 +285,7 @@ class ClaudeIntegration(unittest.TestCase):
             if os.name == "nt":
                 args.append(f"PowerShell({RUN_COMMAND})")
             proc = subprocess.run(
-                args, cwd=work, input=HOST_PROMPT, encoding="utf-8", capture_output=True, timeout=60
+                args, cwd=work, input=HOST_PROMPT, check=False, encoding="utf-8", capture_output=True, timeout=60
             )
             self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
             host_log = root / "control.jsonl"
@@ -288,17 +299,10 @@ class ClaudeIntegration(unittest.TestCase):
                 for r in rows
                 if "stdout" in (r.get("tool_use_result") or {})
             ]
-            job = Path(json.loads(receipt)["job_dir"])
+            job = Path(json.loads(receipt.strip().splitlines()[-1])["job_dir"])
             self.assertEqual(job.parent, work / "jobs")
-            # The host has exited. The detached worker must own all three role sessions.
-            deadline = time.monotonic() + 60
-            while True:
-                status = json.loads((job / "status.json").read_text(encoding="utf-8-sig"))
-                if status["report_state"] != "pending":
-                    break
-                if status["state"] == "RECOVERY_REQUIRED" or time.monotonic() >= deadline:
-                    self.fail(str(status))
-                time.sleep(0.1)
+            status = json.loads((job / "status.json").read_bytes())
+            self.assertEqual(status["state"], "FINISHED", status)
             trial = job / "trials/ticket-001/trial-001"
 
             def read(path):
@@ -317,20 +321,18 @@ class ClaudeIntegration(unittest.TestCase):
             )
             self.assertEqual(read("target/evidence.json")["runtime_type"], "claude_code")
             manifest = json.loads((job / "manifest.json").read_text(encoding="utf-8-sig"))
-            self.assertEqual(
-                manifest["runtime_version"], manifest["model_config"]["claude_code_version"]
-            )
-            self.assertEqual(manifest["model_config"]["model"], "claude-sonnet-4-5-20250929")
-            actual_models = read("metrics.json")["actual_models"]
+            self.assertTrue(manifest["runtime_version"].startswith("2."))
+            self.assertEqual(manifest["model"], "claude-sonnet-4-5-20250929")
+            actual_models = result["metrics"]["actual_models"]
             ids = set()
             for role, turns in (("target", 2), ("user", 2), ("judge", 1)):
                 self.assertEqual(actual_models[role], ["claude-sonnet-4-5-20250929"])
-                archive = read(role + "/session/session.json")
-                sid = archive["session"]["id"]
+                sid = read("checkpoint.json")["sessions"][role]["id"]
                 ids.add(sid)
-                self.assertEqual(len(archive["turns"]), turns)
-                for turn in archive["turns"]:
-                    lines = (trial / role / "session" / turn["events"]).read_text(encoding="utf-8-sig").splitlines()
+                logs = list((trial / role / "session").glob("turn-*/events.jsonl"))
+                self.assertEqual(len(logs), turns)
+                for log in logs:
+                    lines = log.read_text(encoding="utf-8-sig").splitlines()
                     (terminal,) = [r for r in map(json.loads, lines) if r["type"] == "result"]
                     self.assertEqual(terminal["session_id"], sid)
                     (init,) = [r for r in map(json.loads, lines) if r.get("subtype") == "init"]
@@ -340,12 +342,19 @@ class ClaudeIntegration(unittest.TestCase):
                         self.assertNotIn("Agent", init["tools"])
                     elif role == "user":
                         self.assertFalse(init["tools"])
+                    elif role == "judge":
+                        self.assertTrue(terminal["result"].startswith("pass 1 "))
+                        for event in map(json.loads, lines):
+                            if event["type"] == "assistant":
+                                for part in event["message"]["content"]:
+                                    if part["type"] == "tool_use":
+                                        self.assertEqual(part["name"], "Skill")
+            self.assertFalse((trial / "work/judge/output/reward.json").exists())
             self.assertEqual(len(ids), 3)
             self.assertNotIn(controller, ids)
-            self.assertEqual(status["report_state"], "generated")
-            self.assertEqual(json.loads((job / "reports/summary.json").read_text(encoding="utf-8-sig"))["passed"], 1)
+            self.assertFalse((job / "reports").exists())
             self.assertTrue(
-                (trial / "judge/.claude/skills/evaluate-local-ticket/SKILL.md").is_file()
+                (trial / "work/judge/.claude/skills/evaluate-local-ticket/SKILL.md").is_file()
             )
             self.assertTrue(server.requests)
             self.assertEqual(sum(not r.get("tools") for r in server.requests), 2)

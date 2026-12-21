@@ -1,4 +1,4 @@
-"""Read a versioned Job archive without importing the Run skill or opening evidence."""
+"""Read a Job archive without importing the Run skill or opening evidence."""
 
 import json
 import math
@@ -17,6 +17,10 @@ OUTCOMES = {
     "INSUFFICIENT_EVIDENCE",
 }
 CLEANUP = {"pending", "skipped", "succeeded", "failed", "blocked"}
+TRIAL_FIELDS = (
+    "task_id", "trial_id", "repeat_index", "phase", "outcome", "verdict", "reward",
+    "cleanup_status", "error", "evidence_status", "reply_count", "stop_reason",
+)
 DURATIONS = ("target_duration_sec", "user_duration_sec", "judge_duration_sec", "total_duration_sec")
 
 
@@ -68,21 +72,15 @@ def safe(path):
     return path
 
 
-def read(path):
+def read(path, **fields):
     if not safe(path).is_file():
         raise ValueError(f"缺少标准结果文件 · {path}")
     try:
-        raw = path.read_bytes()
-        # PowerShell 5.1 can leave UTF-16LE with BOM in the Judge's original output.
-        encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-        data = json.loads(
-            raw.decode(encoding),
-            object_pairs_hook=unique,
-            parse_constant=invalid_number,
-        )
+        # json detects UTF-8 and the BOM on Windows PowerShell's UTF-16 files.
+        data = json.loads(path.read_bytes(), object_pairs_hook=unique, parse_constant=invalid_number)
     except ValueError as exc:
         raise ValueError(f"{path} · {exc}") from exc
-    require(isinstance(data, dict), path, "JSON 对象")
+    check(data, path, **fields)
     return data
 
 
@@ -96,45 +94,25 @@ def identifier(value):
     )
 
 
-def load_metrics(trial):
-    path = safe(trial / "metrics.json")
-    if not path.exists():
-        return {}
-    data = read(path)
-    count = (int, float, type(None))
-    check(
-        data,
-        path,
-        target_duration_sec=count,
-        judge_duration_sec=count,
-        total_duration_sec=count,
-        token_usage=(dict, type(None)),
-    )
+def metrics(data, path):
+    check(data, path, token_usage=dict, actual_models=dict)
     for name in DURATIONS:
         value = data.get(name)
         require(value is None or (number(value) and value >= 0), path, name)
-    metrics = {name: data.get(name) for name in (*DURATIONS, "token_usage")}
-    if "actual_models" in data:
-        models = data["actual_models"]
-        require(isinstance(models, dict), path, "actual_models")
-        for role, names in models.items():
-            require(
-                role in ("target", "user", "judge")
-                and isinstance(names, list)
-                and all(isinstance(name, str) and name.strip() for name in names),
-                path,
-                "actual_models",
-            )
-        metrics["actual_models"] = models
-    return metrics
+    for role, names in data["actual_models"].items():
+        require(
+            role in ("target", "user", "judge")
+            and isinstance(names, list)
+            and all(isinstance(name, str) and name.strip() for name in names),
+            path, "actual_models",
+        )
+    return {name: data.get(name) for name in (*DURATIONS, "token_usage", "actual_models")}
 
 
 def load_trial(trial, job_id, mode):
     path = trial / "result.json"
-    data = read(path)
     text = (str, type(None))
-    check(
-        data,
+    data = read(
         path,
         job_id=str,
         task_id=str,
@@ -147,14 +125,15 @@ def load_trial(trial, job_id, mode):
         cleanup_status=str,
         error=(dict, type(None)),
         evidence_path=text,
+        metrics=dict,
         updated_at=str,
     )
     require(
         data["job_id"] == job_id
         and data["task_id"] == trial.parent.name
-        and data["trial_id"] == trial.name,
+        and data["trial_id"] == trial.name == f"trial-{data['repeat_index']:03d}",
         path,
-        "job_id / task_id / trial_id",
+        "job_id / task_id / trial_id / repeat_index",
     )
     outcome = data["outcome"]
     require(
@@ -189,100 +168,66 @@ def load_trial(trial, job_id, mode):
     # Only link to this Trial's own JSON index. Never follow an arbitrary path supplied by a model.
     link = data["evidence_path"]
     if link is not None:
-        link = link.replace("\\", "/")
         expected = Path("trials", trial.parent.name, trial.name, "target", "evidence.json")
         require(link == expected.as_posix(), path, "evidence_path")
         if not safe(safe(trial / "target") / "evidence.json").is_file():
             link = None
 
-    error = data["error"] or {}
-    reason = data.get("reason") or error.get("message") or error.get("reason")
-    if not reason and outcome in {"COMPLETED", "INSUFFICIENT_EVIDENCE"}:
-        filename = "reward-details.json" if outcome == "COMPLETED" else "insufficient-evidence.json"
-        details = safe(safe(trial / "verifier") / filename)
-        if details.is_file():
-            reason = read(details).get("reason")
+    if outcome in {"COMPLETED", "INSUFFICIENT_EVIDENCE"}:
+        reason = data.get("reason")
+        require(isinstance(reason, str) and reason.strip(), path, "reason")
+    else:
+        reason = (data["error"] or {}).get("message")
+    if data["phase"] != "TERMINAL":
+        reason = data.get("recovery_reason") or reason
     require(reason is None or type(reason) is str, path, "reason")
-    row = {
-        k: data.get(k)
-        for k in (
-            "task_id",
-            "trial_id",
-            "repeat_index",
-            "phase",
-            "outcome",
-            "verdict",
-            "reward",
-            "cleanup_status",
-            "error",
-            "evidence_status",
-            "reply_count",
-            "stop_reason",
-        )
-    }
-    return dict(row, evidence_path=link, reason=reason, metrics=load_metrics(trial))
+    row = {k: data.get(k) for k in TRIAL_FIELDS}
+    return dict(row, evidence_path=link, reason=reason, metrics=metrics(data["metrics"], path))
+
+
+def pending(task, repeat, mode):
+    return dict(
+        dict.fromkeys(TRIAL_FIELDS),
+        task_id=task,
+        repeat_index=repeat,
+        phase="PENDING",
+        metrics={},
+        reason="尚无落盘结果",
+        cleanup_status="pending",
+        evidence_path=None,
+        evidence_status="unknown" if mode == "rejudge" else None,
+    )
 
 
 def load_job(root):
-    manifest = read(root / "manifest.json")
-    check(
-        manifest,
-        "manifest.json",
-        protocol_version=str,
-        job_id=str,
-        runtime_type=str,
-        adapter_version=str,
-        tasks=list,
-        created_at=str,
+    manifest = read(
+        root / "manifest.json", job_id=str, runtime_type=str, runtime_version=str,
+        tasks=list, created_at=str, repeat=int, mode=str, model=(str, type(None)),
     )
-    if "runtime_version" in manifest:
-        check(manifest, "manifest.json", runtime_version=str)
-    version = manifest["protocol_version"]
-    require(re.fullmatch(r"1(?:\.\d+)*", version), "manifest.json", f"不支持的协议版本 {version}")
-    config = read(root / "config.json")
-    check(
-        config,
-        "config.json",
-        job_id=str,
-        tasks_path=str,
-        workspace=str,
-        target_concurrency=int,
-        judge_concurrency=int,
-        repeat=int,
-        mode=str,
-    )
-    for key in ("repeat", "target_concurrency", "judge_concurrency"):
-        require(config[key] > 0, "config.json", key)
-    require(config["mode"] in {"full", "rejudge"}, "config.json", "mode")
-    status = read(root / "status.json")
-    check(
-        status,
-        "status.json",
-        job_id=str,
-        state=str,
-        planned=int,
-        terminal=int,
-        phase_counts=dict,
-        updated_at=str,
-        report_state=str,
-    )
-    require(manifest["job_id"] == config["job_id"] == status["job_id"], root, "job_id")
+    require(manifest["repeat"] > 0, "manifest.json", "repeat")
+    require(manifest["mode"] in {"full", "rejudge"}, "manifest.json", "mode")
+    status = read(root / "status.json", job_id=str, state=str, planned=int, terminal=int)
+    require(manifest["job_id"] == status["job_id"], root, "job_id")
     require(
-        0 <= status["terminal"] <= status["planned"] == len(manifest["tasks"]) * config["repeat"],
+        0 <= status["terminal"] <= status["planned"] == len(manifest["tasks"]) * manifest["repeat"],
         "status.json",
         "planned / terminal",
     )
     tasks = {}
     names = set()
     for task in manifest["tasks"]:
-        check(task, "manifest.json", task_id=str, input_hash=str, eval_hash=str, snapshot_path=str)
+        check(task, "manifest.json", task_id=str, input_hash=str, eval_hash=str)
         name = task["task_id"]
         require(identifier(name) and name.casefold() not in names, "manifest.json", "task_id")
         names.add(name.casefold())
         tasks[name] = {k: task[k] for k in ("input_hash", "eval_hash")}
 
     # Use persisted results, not the potentially stale counters from status.json.
-    records = {}
+    records = {
+        (task, repeat): None
+        for task in sorted(tasks)
+        for repeat in range(1, manifest["repeat"] + 1)
+    }
     trials = safe(root / "trials")
     for task_dir in trials.iterdir() if trials.exists() else ():
         if not safe(task_dir).is_dir():
@@ -291,54 +236,21 @@ def load_job(root):
             if not safe(trial).is_dir() or not safe(trial / "result.json").exists():
                 continue
             require(identifier(trial.name), trial, "trial_id")
-            row = load_trial(trial, manifest["job_id"], config["mode"])
+            row = load_trial(trial, manifest["job_id"], manifest["mode"])
             key = row["task_id"], row["repeat_index"]
             require(
-                key[0] in tasks and 1 <= key[1] <= config["repeat"] and key not in records,
+                key in records and records[key] is None,
                 trial,
                 "task_id / repeat_index 重复或不在计划中",
             )
             records[key] = row
 
-    rows = []
-    for name in sorted(tasks):
-        for repeat in range(1, config["repeat"] + 1):
-            rows.append(
-                records.get(
-                    (name, repeat),
-                    {
-                        "task_id": name,
-                        "repeat_index": repeat,
-                        "trial_id": None,
-                        "phase": "PENDING",
-                        "outcome": None,
-                        "verdict": None,
-                        "reward": None,
-                        "metrics": {},
-                        "reason": "尚无落盘结果",
-                        "cleanup_status": "pending",
-                        "evidence_path": None,
-                        "evidence_status": "unknown" if config["mode"] == "rejudge" else None,
-                        "error": None,
-                        "reply_count": None,
-                        "stop_reason": None,
-                    },
-                )
-            )
-    metadata = {
-        k: manifest.get(k)
-        for k in (
-            "job_id",
-            "runtime_type",
-            "runtime_version",
-            "adapter_version",
-            "protocol_version",
-            "created_at",
-            "parent_job_id",
-        )
-    }
-    # Retain the configured model name, never copy provider settings or credentials.
-    model_config = manifest.get("model_config")
-    if isinstance(model_config, dict) and isinstance(model_config.get("model"), str):
-        metadata["model"] = model_config["model"]
-    return dict(metadata, mode=config["mode"], state=status["state"], tasks=tasks, trials=rows)
+    rows = [
+        row or pending(task, repeat, manifest["mode"])
+        for (task, repeat), row in records.items()
+    ]
+    # Only publish the fields needed for analysis. Keep paths and CLI identity private.
+    metadata = {k: manifest.get(k) for k in (
+        "job_id", "runtime_type", "runtime_version", "created_at", "parent_job_id", "mode", "model",
+    )}
+    return dict(metadata, state=status["state"], tasks=tasks, trials=rows)

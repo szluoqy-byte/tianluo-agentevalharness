@@ -1,14 +1,13 @@
 """Two separately bounded lanes. A trial retains its capacity slot through cleanup."""
 
 import asyncio
-import os
 from collections import Counter, deque
 from time import monotonic
 
 from .store import now, write
 
 
-async def schedule(job, config, trials, worker_id):
+async def schedule(job, config, trials):
     targets = config["target_concurrency"]
     judges = config["judge_concurrency"]
     capacity = targets + 2 * judges
@@ -31,17 +30,16 @@ async def schedule(job, config, trials, worker_id):
 
     def update(state):
         phases = Counter(t.phase for t in trials)
+        finished = [t.result for t in trials if t.phase == "TERMINAL"]
         status = {
             "job_id": job.name,
             "state": state,
-            "worker_id": worker_id,
-            "worker_pid": os.getpid(),
             "planned": len(trials),
-            "terminal": phases["TERMINAL"],
+            "terminal": len(finished),
+            "result_counts": dict(Counter(r["verdict"] or r["outcome"] for r in finished)),
+            "cleanup_failures": sum(r["cleanup_status"] == "failed" for r in finished),
             "phase_counts": dict(phases),
             "updated_at": now(),
-            "heartbeat": now(),
-            "report_state": "pending",
             "target_waiting": len(incoming),
             "judge_waiting": len(ready),
             "target_active": sum(lane == "target" for _, lane in active.values()),

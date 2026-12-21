@@ -11,7 +11,14 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..adapters.registry import installed_specs
+
+class RecoveryRequired(Exception):
+    """Stop and preserve the workspace when an external effect is uncertain."""
+
+
+def prompt(role: str) -> str:
+    path = Path(__file__).resolve().parents[3] / "assets" / f"{role}.md"
+    return path.read_text(encoding="utf-8-sig").strip()
 
 
 def now():
@@ -100,7 +107,7 @@ def writer(job: Path):
         except OSError as exc:
             if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                 raise
-            raise RuntimeError("该 Job 已有 worker 正在运行") from exc
+            raise RuntimeError("该 Job 已有进程正在运行") from exc
         yield
 
 
@@ -108,15 +115,15 @@ def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
     """Copy ordinary files only. Never follow session-supplied links into other trials."""
     if is_link(source) or not source.is_dir() or is_link(dest):
         raise ValueError(f"不是有效目录: {source}")
-    excluded = set()
-    if artifacts:
-        excluded.add(".git")
-        for spec in installed_specs():
-            excluded.update(spec.private_dirs)
-        excluded = {os.path.normcase(name) for name in excluded}
+    excluded = {".git", ".opencode", ".claude"} if artifacts else set()
+
+    def fail(error):
+        # An unreadable directory cannot be treated as an empty delivery.
+        raise error
+
     skipped = []
     dest.mkdir(parents=True, exist_ok=True)
-    for root, dirs, files in os.walk(source):
+    for root, dirs, files in os.walk(source, onerror=fail):
         base = Path(root)
         out = dest / base.relative_to(source)
         if is_link(out):
@@ -124,7 +131,7 @@ def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
         out.mkdir(exist_ok=True)
         for name in list(dirs):
             path = base / name
-            if is_link(path) or os.path.normcase(name) in excluded:
+            if is_link(path) or name.casefold() in excluded:
                 dirs.remove(name)
                 skipped.append(path.relative_to(source).as_posix())
         for name in files:

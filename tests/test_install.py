@@ -40,7 +40,7 @@ class InstallationTests(unittest.TestCase):
             text=True,
             encoding="utf-8",
             capture_output=True,
-            timeout=15,
+            timeout=15, check=False,
         )
         self.assertEqual(result.returncode == 0, success, result.stderr or result.stdout)
         return result.stdout
@@ -63,7 +63,7 @@ class InstallationTests(unittest.TestCase):
             self.invoke(scripts[role], "--help")
         spec = [{"task_id": "one", "instruction": "请回答 1 + 1。", "rubric": "回答 2 通过。"}]
         self.invoke(scripts["design"], "--out", "本地 样例", stdin=json.dumps(spec))
-        review = json.loads(self.invoke(scripts["review"], "本地 样例", "--json"))
+        review = json.loads(self.invoke(scripts["review"], "本地 样例"))
         self.assertTrue(review["ok"])
         self.assertEqual(review["task_count"], 1)
         self.assertFalse((self.project / "jobs").exists())

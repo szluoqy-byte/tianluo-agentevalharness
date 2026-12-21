@@ -1,5 +1,2 @@
-[agent]
-timeout_sec = 120
-
-[verifier]
-timeout_sec = 120
+target_timeout = 120
+judge_timeout = 120

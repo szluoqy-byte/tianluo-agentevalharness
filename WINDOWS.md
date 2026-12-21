@@ -16,7 +16,7 @@ $env:TL_LARGE_TESTS = '0'
 py -3 -X utf8 -B -m unittest discover -s tests
 ```
 
-看到 `OK` 表示所选测试通过。未启用的 CLI 集成用例会显示 `skipped`。本步使用临时文件、模拟适配器和本机进程，不调用模型。Windows 下会额外检查原生进程、回环监听和目录联接。
+看到 `OK` 表示所选测试通过。未启用的 CLI 集成用例会显示 `skipped`。本步使用临时文件、模拟 CLI和本机进程，不调用模型。Windows 下会额外检查目录联接。
 
 ## 2. 安装到已有项目
 
@@ -71,18 +71,20 @@ try {
 } finally {
     Remove-Item -LiteralPath $Cases.FullName
 }
-py -3 -X utf8 (Join-Path $Skills 'tianluo-eval-review\scripts\validate.py') $Dataset --json
+py -3 -X utf8 (Join-Path $Skills 'tianluo-eval-review\scripts\validate.py') $Dataset
 ```
 
 预期 `ok` 为 `true`，`task_count` 为 `1`，`user_simulation` 为 `true`。到此为止均无需模型。
 
 ## 4. 从宿主会话执行
 
+如果只想试对话，可以让宿主「用 tianluo-eval-run 试跑 demo-eval/tasks/owner-001，给我实际问答与评分」。这种方式不会生成 Job。要验证以下归档流程，直接使用下面的 Job 请求，避免重复调用。
+
 按所用平台检查 `opencode --version` 或 `claude --version`，然后在目标项目中打开已认证的会话。推荐使用原生 Windows CLI。在会话里直接请求「用 tianluo-eval-run 跑一次 demo-eval，执行和评分并发都为 1，完成后给我 Job 路径和报告」。**本步会使用已配置模型，可能计费。**
 
-Run 从当前宿主识别平台，无需设置运行态、端口或传入平台参数。同一终端里留有手动设置的 `TL_OPENCODE_URL` 或 `TL_CLAUDE_CODE_BIN` 时会影响识别。请在干净的会话中验证自动识别。查看 `manifest.json` 的 `runtime_type`，应为 `opencode` 或 `claude_code`。
+Job 按宿主的环境标识选择 CLI，也可通过 `TL_OPENCODE_BIN` 或 `TL_CLAUDE_CODE_BIN` 指定路径。一次只指定一个平台。查看 `manifest.json` 的 `runtime_type`，应为 `opencode` 或 `claude_code`。
 
-从普通 PowerShell 直接启动时，按 [OpenCode](skills/tianluo-eval-run/references/opencode.md) 或 [Claude Code](skills/tianluo-eval-run/references/claude-code.md) 的手动连接示例执行。模型代理的 `/v1` 地址不能用于创建 OpenCode 会话。
+从普通 PowerShell 直接启动时，按 [OpenCode](skills/tianluo-eval-run/references/opencode.md) 或 [Claude Code](skills/tianluo-eval-run/references/claude-code.md) 的本地 CLI 示例执行。
 
 ## 5. 查询、分析与恢复
 
@@ -92,13 +94,15 @@ Run 从当前宿主识别平台，无需设置运行态、端口或传入平台�
 $Job = 'D:\项目\天罗 验收\jobs\替换为实际编号'
 py -3 -X utf8 $Run status --job $Job
 py -3 -X utf8 $Analysis --job $Job
+$Report = py -3 -X utf8 $Analysis --job $Job --report | ConvertFrom-Json
+if ($LASTEXITCODE -eq 0) { Invoke-Item -LiteralPath $Report.html }
 ```
 
-状态为 `FINISHED` 且 `report_state` 为 `generated` 时，可用 `Invoke-Item -LiteralPath (Join-Path $Job 'reports\report.html')` 打开首次报告。重新分析会返回新的报告路径。取消、恢复、历史重评按[运行手册](skills/tianluo-eval-run/references/usage.md)单独操作。
+Analysis 默认只读统计。加 `--report` 会新建一份报告，返回实际路径。取消、恢复、历史重评按[运行手册](skills/tianluo-eval-run/references/usage.md)单独操作。
 
 ## Windows 实机核对清单
 
-- **宿主与后台**。可先用[单条本地集成测试](tests/README.md#宿主自动识别)检查会话和报告。后台任务运行时检查 `status`，确认宿主返回后 worker 仍在运行。某些 IDE 会用 [Windows Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) 在关闭时终止整组子进程。此时保留宿主窗口，或用 `--foreground`。若出现 `RECOVERY_REQUIRED`，先看 `blocked` 和 `worker.log`，核实后用 `resume`，避免重复提交。
+- **宿主与后台**　用[本地集成测试](tests/README.md#宿主编排与-job)检查会话。Job 在前台执行，后台运行请用宿主的任务功能。若出现 `RECOVERY_REQUIRED`，先查 `blocked` 和试次的轮次记录，核实后用 `resume`，避免重复提交。
 - **文件与权限**。建议在本机短路径工作区试跑，例如 `D:\tl`。路径过长或出现 `WinError 206` 时缩短项目根目录、任务 ID 和文件名，检查 [Python 的 Windows 长路径说明](https://docs.python.org/3/using/windows.html#removing-the-max-path-limitation)。保留原工作目录恢复在途任务。使用目录访问控制保护 `jobs`，避免长期让同步工具或编辑器独占正在更新的文件。
 - **环境脚本**。优先使用 `.py`。`.ps1` 优先使用 `pwsh`，其次为 `powershell.exe`，遵循系统执行策略。兼容 5.1 的中文脚本保存为带 BOM 的 UTF-8。`.sh` 使用 LF 并准备 Git for Windows 的 Bash。参见[资产协议](skills/tianluo-eval-design/references/asset-protocol.md)和 [PowerShell 编码说明](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding)。
 - **评分与报告**。核对 `target/conversation.json` 的中文、Judge 加载的 Skill 目录和 HTML 的证据链接。跨盘比对时无法生成相对链接的条目会显示路径。分享前检查原始会话、日志与文件中是否含有私密内容。

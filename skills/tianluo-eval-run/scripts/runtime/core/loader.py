@@ -12,6 +12,10 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+_OPTIONS = {
+    "target_timeout", "judge_timeout", "environment_timeout", "max_user_replies",
+    "eval_skill", "prepare", "cleanup",
+}
 _INDEX = ".tianluo-files.json"
 _MARKERS = {"task.toml", "instruction.md", "user.md", "environment", "tests", "solution"}
 _SCRIPTS = (".py", ".ps1", ".sh")
@@ -32,6 +36,10 @@ def _portable_name(name) -> bool:
     )
 
 
+def _is_task(folder: Path) -> bool:
+    return folder.is_dir() and any(p.name.casefold() in _MARKERS for p in folder.iterdir())
+
+
 def _children(directory: Path):
     seen = set()
     for item in sorted(directory.iterdir(), key=lambda p: p.name):
@@ -47,6 +55,8 @@ def _children(directory: Path):
 class Task:
     task_id: str
     path: Path
+    instruction: str
+    user: str | None
     eval_skill: Path
     eval_name: str
     prepare: Path | None
@@ -103,8 +113,9 @@ class _Inventory:
         return value.hexdigest()
 
 
-def _text(path: Path) -> str:
-    value = path.read_text(encoding="utf-8-sig")
+def _text(path: Path, *, verbatim=False) -> str:
+    with path.open(encoding="utf-8-sig", newline="" if verbatim else None) as stream:
+        value = stream.read()
     if not value.strip():
         raise ValueError(f"文件内容为空: {path}")
     return value
@@ -140,33 +151,24 @@ def _skill_name(path: Path) -> str:
     return name
 
 
-def _section(data: dict, name: str) -> dict:
-    result = data.get(name, {})
-    if isinstance(result, dict):
-        return result
-    raise ValueError(f"{name} 必须是 TOML 表")
-
-
-def _timeout(section: dict, default: float) -> float:
-    value = section.get("timeout_sec", default)
+def _timeout(config: dict, key: str, default: float) -> float:
+    value = config.get(key, default)
     if type(value) not in (int, float) or value <= 0 or not math.isfinite(value):
-        raise ValueError("timeout_sec 必须为有限正数")
+        raise ValueError(f"{key} 必须为有限正数")
     return float(value)
 
 
 def _task(files: _Inventory, path: Path) -> Task:
     files.add(path)
-    config = tomllib.loads((path / "task.toml").read_text(encoding="utf-8-sig"))
-    _text(path / "instruction.md")
-    if (path / "user.md").exists():
-        _text(path / "user.md")
+    settings = path / "task.toml"
+    config = tomllib.loads(settings.read_text(encoding="utf-8-sig")) if settings.exists() else {}
+    instruction = _text(path / "instruction.md", verbatim=True)
+    profile = path / "user.md"
+    user = _text(profile) if profile.exists() else None
 
-    tl = _section(config, "tianluo")
-    env = _section(tl, "environment")
-    task_id = tl.get("task_id", path.name)
-    if not _portable_name(task_id):
-        raise ValueError("task_id 必须为兼容 Windows 的单层安全目录名")
-    replies = tl.get("max_user_replies", 5)
+    if extra := config.keys() - _OPTIONS:
+        raise ValueError(f"task.toml 未知字段: {sorted(extra)}")
+    replies = config.get("max_user_replies", 5)
     if type(replies) is not int or replies < 1:
         raise ValueError("max_user_replies 必须为正整数")
 
@@ -185,8 +187,8 @@ def _task(files: _Inventory, path: Path) -> Task:
         return ref
 
     def script(key: str) -> Path | None:
-        if key in env:
-            item = reference(env[key])
+        if key in config:
+            item = reference(config[key])
         else:
             directory = path / "environment"
             if not directory.is_dir():
@@ -194,7 +196,7 @@ def _task(files: _Inventory, path: Path) -> Task:
             names = {key + ext for ext in _SCRIPTS}
             found = [p for p in directory.iterdir() if p.name.casefold() in names]
             if len(found) > 1:
-                raise ValueError(f"多个默认 {key} 脚本，请在 [tianluo.environment] 指定 {key}")
+                raise ValueError(f"多个默认 {key} 脚本，请在 task.toml 指定 {key}")
             if not found:
                 return None
             item = found[0]
@@ -202,7 +204,7 @@ def _task(files: _Inventory, path: Path) -> Task:
             raise ValueError(f"{key} 必须指向 .py、.ps1 或 .sh 文件: {item}")
         return item
 
-    skill = reference(tl.get("eval_skill", "tests/eval-skill"))
+    skill = reference(config.get("eval_skill", "tests/eval-skill"))
     name = _skill_name(skill / "SKILL.md")
     prepare, cleanup = script("prepare"), script("cleanup")
     shared = files.root / "shared"
@@ -212,15 +214,17 @@ def _task(files: _Inventory, path: Path) -> Task:
     inputs = files.dirs[path].union(files.dirs.get(shared / "environment", ()))
     inputs.update(script for script in (prepare, cleanup) if script is not None)
     return Task(
-        task_id,
+        path.name,
         path,
+        instruction,
+        user,
         skill,
         name,
         prepare,
         cleanup,
-        _timeout(_section(config, "agent"), 600),
-        _timeout(_section(config, "verifier"), 300),
-        _timeout(env, 300),
+        _timeout(config, "target_timeout", 600),
+        _timeout(config, "judge_timeout", 300),
+        _timeout(config, "environment_timeout", 300),
         replies,
         files.digest(inputs - scoring),
         files.digest(scoring),
@@ -229,37 +233,52 @@ def _task(files: _Inventory, path: Path) -> Task:
 
 def _scan(path: Path) -> tuple[list[Task], _Inventory]:
     source = Path(path).expanduser().absolute()
-    is_tasks = source == source.parent / "tasks" and not (source / "tasks").is_dir()
-    parent = source.parent if is_tasks else source
-    root = parent.resolve(strict=True)
+    # Preserve the logical path until the dataset boundary has been checked.
+    single = False
+    if source.parent == source.parent.parent / "tasks":
+        # A dataset itself may live under a directory called tasks.
+        root = source.parent.parent.resolve(strict=True)
+        _within(root, source)
+        single = _is_task(source)
+    if not single:
+        container = source == source.parent / "tasks" and not (source / "tasks").is_dir()
+        root = (source.parent if container else source).resolve(strict=True)
     tasks_dir = root / "tasks"
     _within(root, tasks_dir)
     inventory = _Inventory(root)
     shared = root / "shared"
     if os.path.lexists(shared):
         inventory.add(shared)
-    tasks = {}
-    for folder in _children(tasks_dir):
+    tasks = []
+    folders = [tasks_dir / source.name] if single else _children(tasks_dir)
+    for folder in folders:
+        if not _portable_name(folder.name):
+            raise ValueError(f"任务目录名不适用于 Windows: {folder}")
         _within(root, folder)  # Check junctions before enumerating task markers.
-        if not folder.is_dir() or not any(p.name.casefold() in _MARKERS for p in folder.iterdir()):
+        if not _is_task(folder):
             continue
         try:
             task = _task(inventory, folder)
         except (ValueError, OSError, RuntimeError, OverflowError) as exc:
             raise ValueError(f"{folder.name}: {exc}") from exc
-        if task.task_id.casefold() in tasks:
-            raise ValueError(f"Task ID 重复（忽略大小写）: {task.task_id}")
-        tasks[task.task_id.casefold()] = task
+        tasks.append(task)
     if not tasks:
         raise ValueError(f"没有可运行的 Task: {tasks_dir}")
     index = root / _INDEX
-    if os.path.lexists(index) and json.loads(_text(_within(root, index))) != inventory.index():
-        raise ValueError(f"快照内容与文件清单不符: {root}")
-    return list(tasks.values()), inventory
+    if os.path.lexists(index):
+        expected = json.loads(_text(_within(root, index)))
+        actual = inventory.index()
+        if single and isinstance(expected, dict):
+            # A single task reads only its own and shared assets from a larger snapshot.
+            prefixes = (f"tasks/{source.name}/", "shared/")
+            expected = {k: v for k, v in expected.items() if k.startswith(prefixes) or k in actual}
+        if expected != actual:
+            raise ValueError(f"快照内容与文件清单不符: {root}")
+    return tasks, inventory
 
 
 def load_tasks(path: Path) -> list[Task]:
-    """Accept a dataset root or its tasks/ folder. Validation is all-or-nothing."""
+    """Accept a dataset, its tasks/ folder or a single tasks/<name>."""
     try:
         return _scan(path)[0]
     except (OSError, RuntimeError) as exc:
@@ -269,7 +288,7 @@ def load_tasks(path: Path) -> list[Task]:
 def snapshot_tasks(path: Path, dest: Path) -> list[Task]:
     """Copy to a new snapshot directory, verify bytes, and bind tasks to that copy."""
     try:
-        _, assets = _scan(path)
+        planned, assets = _scan(path)
         dest = Path(dest).resolve()
         if any(dest.is_relative_to(p.resolve()) for p in assets.dirs):
             raise ValueError(f"快照目标不能位于源资产内: {dest}")
@@ -286,7 +305,10 @@ def snapshot_tasks(path: Path, dest: Path) -> list[Task]:
                 encoding="utf-8",
                 newline="\n",
             )
-            return load_tasks(dest)
+            frozen = load_tasks(dest)
+            if [t.task_id for t in planned] != [t.task_id for t in frozen]:
+                raise ValueError("快照与选定任务不符，请把共享资产放在 shared/ 中")
+            return frozen
         except BaseException:
             shutil.rmtree(dest, ignore_errors=True)
             raise

@@ -1,71 +1,72 @@
-# 生成新评测集
+# 创建评测任务
 
-调用下面的脚本前，将技能根目录和新数据集目录替换为实际路径。脚本可从 JSON 文件或标准输入读取任务数组，输出目录必须尚不存在。数组由设计者根据已澄清的业务事实编写。样例仅示范格式。
+## 直接写一条任务
 
-### Windows PowerShell
+在工作空间新建数据集，在 `tasks/<task_id>/` 下写两个 UTF-8 文件。
 
-将 `$SkillDir` 设为当前 Skill 的实际安装目录。若使用已激活的 Python 3.11+ 虚拟环境，将 `py -3` 替换为 `python`。以下命令通过临时文件传入 JSON，支持中文及空格路径。生成器接受 UTF-8、含 BOM 的 UTF-8 和 Windows PowerShell 常用的带 BOM 的 UTF-16 输入。生成的任务文件为 UTF-8。
+- `instruction.md` 保存第一次发给 Target 的请求原文。
+- `tests/eval-skill/SKILL.md` 套用[评估模板](../assets/eval-skill.md.in)。把 `{{eval_name}}` 换成简短技能名，如 `grade-owner`，把 `{{rubric}}` 换成可核验的业务规则和分值。保留 YAML 头。技能名不超过 64 位，仅用小写字母、数字和分隔单词的单个连字符。
 
-```powershell
-$Cases = New-TemporaryFile
-try {
-    $Json = @'
+纯对话任务用「首条请求、公开问答、最终回复」描述验收条件。同一份规则可直接判读对话，也可核对 Job 证据。确实要查文件、运行脚本或访问外部状态时，写清依赖。Run 负责记录评分，无需在每条任务中重复定义输出格式。
+
+需要模拟用户时再写 `user.md`，空白文件非法。多轮默认最多补答 5 次，首条指令不计，合并答复或主动纠正各计一次。最后一次答复仍交给同一 Target。Job 中所有轮次共用执行超时。
+
+目录名就是任务 ID。文件名和 ID 须兼容 [Windows 命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)，忽略大小写后仍唯一。避开设备名（包括 `NUL.txt`）、末尾空格或句点。
+
+## 批量生成
+
+自行将已确认的任务整理成数组，例如 `cases.json`。脚本把 `instruction`、`rubric` 和可选 `user` 写入上述文件，指定 `max_user_replies` 时才生成 `task.toml`。
+
+```json
 [
   {
     "task_id": "reply-001",
     "instruction": "请将三条未读通知与两条未读通知合计，仅回复十进制数字。",
-    "rubric": "读取 response.json 的 text。仅去掉首尾空白后恰好等于 5 得 1 分并通过，否则得 0 分且不通过。"
-  }
-]
-'@
-    Set-Content -LiteralPath $Cases.FullName -Value $Json -Encoding UTF8 -ErrorAction Stop
-    py -3 -X utf8 (Join-Path $SkillDir 'scripts\create.py') --input $Cases.FullName --out '.\新评测集'
-    if ($LASTEXITCODE -ne 0) { throw '生成评测集失败' }
-} finally {
-    Remove-Item -LiteralPath $Cases.FullName
-}
-```
-
-### macOS 和 Linux
-
-```sh
-python3.11 -X utf8 "/技能根目录/scripts/create.py" --out "/调用工作空间/新评测集" <<'JSON'
-[
-  {
-    "task_id": "reply-001",
-    "instruction": "请将三条未读通知与两条未读通知合计，仅回复十进制数字。",
-    "rubric": "从 response.json 的 text 读取最终回复。仅去掉首尾空白后恰好等于 5 得 1 分并通过，否则得 0 分且不通过。"
+    "rubric": "最终回复去掉首尾空白后恰好等于 5 得 1 分并通过，否则得 0 分且不通过。"
   },
   {
     "task_id": "owner-001",
     "instruction": "请向我核实工单负责人，并回复负责人姓名。",
     "user": "只在问我负责人时回答小王。其他信息我不知道。对方告知最终姓名时结束，不主动纠正。",
-    "max_user_replies": 5,
-    "rubric": "在 conversation.json 中看到 Target 询问负责人且用户回答小王，并且最终回复准确报出小王时得 1 分并通过。缺任一项得 0 分且不通过。"
+    "max_user_replies": 3,
+    "rubric": "公开对话中 Target 询问负责人且用户回答小王，并且最终回复准确报出小王时得 1 分并通过。缺任一项得 0 分且不通过。"
   }
 ]
-JSON
 ```
 
-生成器将 `instruction` 原文写入 `tasks/<task_id>/instruction.md`，将 `rubric` 写入 `tests/eval-skill/SKILL.md`，并生成 `task.toml`。可选 `user` 写入同级 `user.md`。仅有此文件时启用模拟用户，空白文件非法。初始指令不计次数，一次补答多项也只算一次，主动纠正计一次，默认最多补答 5 次。上限可以用正整数 `max_user_replies` 调整。最后一次答复仍交给同一 Target 处理。所有轮次共用执行超时。
+用 Python 3.11+ 运行本 Skill 内的脚本，输出目录必须尚不存在。支持 UTF-8、带 BOM 的 UTF-8 或 UTF-16。省略 `--input` 时读取标准输入。在 Windows PowerShell 中优先用文件传入中文。把 `$SkillDir` 或 `$SKILL_DIR` 设为当前 Skill 的安装目录。
 
-## 可选资产
+```powershell
+py -3 -X utf8 (Join-Path $SkillDir 'scripts\create.py') --input '.\cases.json' --out '.\新评测集'
+```
 
-- 使用可移植的单层任务 ID，文件、目录和任务 ID 在各自范围内应忽略大小写后仍唯一。避免 Windows 保留字符、设备名（包括附扩展名的 `NUL.txt` 等）和以空格或句点结尾的名称。详见 [Windows 命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)。
-- `task.toml`、指令、模拟用户和 Eval Skill 支持 UTF-8（可带 BOM）及 LF、CRLF。相对引用建议用 `/`。反斜杠形式请用 TOML 单引号，例如 `prepare = 'environment\prepare.ps1'`。不要使用盘符、UNC 路径、绝对路径或越界引用。快照按文件原始字节校验，移动快照时保留换行和编码。
-- `task.toml` 中 `[agent].timeout_sec` 与 `[verifier].timeout_sec` 默认为 600 和 300。可为新建任务调整。
-- 在 `environment/` 中放置可选的 `prepare` 和 `cleanup` 脚本。每个阶段支持 `.py`、`.ps1` 或 `.sh`。若同一阶段有多个候选，在 `[tianluo.environment]` 中显式指定相对路径。跨平台优先使用 Python。含中文的 `.ps1` 兼容 Windows PowerShell 5.1 时保存为带 BOM 的 UTF-8，参见 [PowerShell 编码说明](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding)。`.sh` 使用 LF 并确保已安装 Bash。
-- 环境脚本在 Trial 工作目录运行，可使用 `TL_TASK_DIR`、`TL_WORK_DIR`、`TL_OUTPUT_DIR`、`TL_JOB_ID`、`TL_TASK_ID` 和 `TL_TRIAL_ID`。PowerShell 中用 `$env:TL_WORK_DIR` 读取，配合 `Join-Path` 构造路径。不要依赖安装路径、仓库或其他 Skill。
-- 共用评估器时，在 Dataset 的 `shared/eval-skills/<name>/` 中放置唯一生效的评估器，新建任务不再保留闲置的本地副本。公共资源相对 Task 目录引用，不能越出 Dataset。示例中的字段应合并到已有的 TOML 表，不重复声明同一张表。
+```sh
+python3.11 -X utf8 "$SKILL_DIR/scripts/create.py" --input cases.json --out "新评测集"
+```
+
+## 需要配置时
+
+仅在需要覆盖默认值时写 `task.toml`。下例的顶层字段均可省略。超时以秒计，执行、评分和每个环境脚本的默认值依次为 600、300、300。仅多轮任务使用正整数补答上限。
 
 ```toml
-[tianluo]
+max_user_replies = 3
+target_timeout = 120
+judge_timeout = 90
+environment_timeout = 60
 eval_skill = "../../shared/eval-skills/grade-receipt"
-
-[tianluo.environment]
 prepare = "../../shared/environment/scripts/prepare.py"
 cleanup = "../../shared/environment/scripts/cleanup.py"
-timeout_sec = 300
 ```
 
-优先将脚本和参考资料放进评估器自己的 `scripts/` 和 `references/`。使用 Task 的 `solution/` 或 Dataset 的 `shared/references/` 时，通过 `eval-context.json` 的可选字段 `solution_path` 或 `shared_references_path` 读取。所有评估均经独立 Judge 加载指定 Eval Skill。纯脚本判定时，指示 Judge 执行该脚本并保留原始输出，不得由模型改分。混合判定时，在 Skill 内明确脚本结果和语义判定的组合规则。
+所有引用相对任务目录，不能越出数据集。建议用 `/`，反斜杠路径用 TOML 单引号。使用共享评估器时移除本次新建任务的闲置本地副本。任务文本支持 UTF-8（可带 BOM）和 LF、CRLF。快照按原始字节校验。
+
+- 环境脚本默认在 `environment/` 查找 `prepare` 和 `cleanup`，支持 `.py`、`.ps1`、`.sh`。同一阶段有多个候选时显式指定。跨平台优先用 Python。含中文的 PowerShell 5.1 脚本保存为带 BOM 的 UTF-8，Bash 脚本使用 LF。
+- 环境脚本在 Trial 工作目录运行，可使用 `TL_TASK_DIR`、`TL_WORK_DIR`、`TL_OUTPUT_DIR`、`TL_JOB_ID`、`TL_TASK_ID` 和 `TL_TRIAL_ID`。不依赖仓库、安装路径或其他 Skill。
+- 评分脚本和参考材料优先放进评估器的 `scripts/` 和 `references/`。任务的 `solution/` 和数据集的 `shared/references/` 可通过 `eval-context.json` 的 `solution_path` 和 `shared_references_path` 读取。
+
+## 需要脚本时
+
+由 Judge 加载 Eval Skill，按其中的说明在 CLI 中运行脚本，参数为本次 `eval-context.json` 路径。路径含空格时完整引用。
+
+- **脚本直接给分**　使用保留入口 `scripts/check.py`。脚本向 `output_dir/reward.json` 写入 `verdict`（pass 或 fail）、`reward`（0 到 1）和非空 `reason`。必要证据采集失败时仅写 `{"insufficient":"具体缺口"}`。Judge 不补写或改分。
+- **脚本提取事实，Judge 判分**　取证脚本另取名，如 `scripts/extract.py`。写清事实与语义判断如何合成分数。Judge 直接回复结论，无需转抄脚本结果。

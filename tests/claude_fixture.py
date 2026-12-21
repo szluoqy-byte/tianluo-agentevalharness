@@ -74,18 +74,12 @@ def _reply(request):
     user = next((p for p in reversed(prompts) if "TL_USER\n" in p), None)
     if user:
         if question in user:
-            return _text('{"action":"reply","text":"小王，P2。"}')
-        return _text('{"action":"stop"}')
+            return _text("reply 小王，P2。")
+        return _text("stop")
     if any("TL_JUDGE\n" in p for p in prompts):
         if not calls:
             return _tool("Skill", skill="evaluate-local-ticket")
-        if calls == ["Skill"]:
-            return write("output/reward.json", {"reward": 1})
-        if calls == ["Skill", "Write"]:
-            return write(
-                "output/reward-details.json", {"verdict": "pass", "reason": "offline test"}
-            )
-        return _text("已评估。")
+        return _text("pass 1 对话中已核实负责人和优先级，工单内容与答复一致。")
     if any("登录页白屏" in p for p in prompts):
         if not any("小王，P2。" in p for p in prompts):
             return _text(question)

@@ -35,6 +35,11 @@ def folder(job, task="ticket", repeat=1):
     return job / "trials" / task / f"trial-{repeat:03d}"
 
 
+def set_models(trial, actual_models):
+    path = trial / "result.json"
+    update(path, metrics=read(path)["metrics"] | {"actual_models": actual_models})
+
+
 def link_directory(link, target):
     if os.name == "nt":
         subprocess.run(
@@ -54,10 +59,12 @@ class AnalysisTest(unittest.TestCase):
         shutil.copytree(SKILL, installed, ignore=shutil.ignore_patterns("__pycache__"))
         self.entry = installed / "scripts" / "analyze.py"
 
-    def invoke(self, old, new=None, *, error=None):
+    def invoke(self, old, new=None, *, error=None, stdout=False):
         cmd = [sys.executable, "-S", "-B", self.entry, "--job", old]
         if new:
             cmd += ["--compare", new]
+        if not stdout:
+            cmd.append("--report")
         result = subprocess.run(
             cmd,
             cwd=self.home,
@@ -74,6 +81,8 @@ class AnalysisTest(unittest.TestCase):
             self.assertNotIn("Traceback", result.stderr)
             return
         self.assertEqual(result.returncode, 0, result.stderr)
+        if stdout:
+            return json.loads(result.stdout)
         paths = {k: Path(path) for k, path in json.loads(result.stdout).items()}
         self.assertTrue(paths["report_dir"].is_relative_to(old / "reports"))
         for name in ("summary", "markdown", "html"):
@@ -87,7 +96,6 @@ class AnalysisTest(unittest.TestCase):
                 "task_id": task,
                 "input_hash": "i",
                 "eval_hash": "e",
-                "snapshot_path": f"snapshot/{task}",
             }
             for task in tasks
         ]
@@ -97,17 +105,9 @@ class AnalysisTest(unittest.TestCase):
             created_at=STAMP,
             tasks=plan,
             runtime_type="test",
-            adapter_version="0.1",
-            protocol_version="1.0",
-        )
-        write(
-            job / "config.json",
-            job_id=name,
+            runtime_version="1.2",
+            model=None,
             mode=mode,
-            judge_concurrency=5,
-            target_concurrency=10,
-            tasks_path="/abs/dataset",
-            workspace="/abs/work",
             repeat=len(outcomes),
         )
         n = len(tasks) * len(outcomes)
@@ -117,7 +117,6 @@ class AnalysisTest(unittest.TestCase):
             updated_at=STAMP,
             state="FINISHED",
             phase_counts={},
-            report_state="pending",
             planned=n,
             terminal=n,
         )
@@ -146,24 +145,35 @@ class AnalysisTest(unittest.TestCase):
                     evidence_status="sufficient"
                     if scored
                     else ("insufficient" if code == "INSUFFICIENT_EVIDENCE" else "unknown"),
+                    reason="核对工单" if scored else ("缺证" if code == "INSUFFICIENT_EVIDENCE" else None),
+                    metrics={
+                        "target_duration_sec": repeat,
+                        "user_duration_sec": 0.1,
+                        "total_duration_sec": repeat + 1,
+                        "token_usage": {"target": {"input": repeat}, "user": {"output": 0}},
+                        "actual_models": {},
+                    },
                 )
-                write(
-                    trial / "metrics.json",
-                    target_duration_sec=repeat,
-                    judge_duration_sec=None,
-                    user_duration_sec=0.1,
-                    total_duration_sec=repeat + 1,
-                    token_usage={"target": {"input": repeat}, "user": {"output": 0}},
-                )
-                if scored:
-                    write(trial / "verifier/reward-details.json", reason="核对工单")
         return job
+
+    def test_stdout_without_writes_or_private_runtime_config(self):
+        old = self.make_job("old", ["pass"])
+        new = self.make_job("new", ["fail"])
+        write(old / "status.json", job_id="old", state="FINISHED", planned=1, terminal=1)
+        update(folder(old) / "result.json", metrics={"total_duration_sec": 2, "token_usage": {}, "actual_models": {}})
+        single = self.invoke(old, stdout=True)
+        comparison = self.invoke(old, new, stdout=True)
+        self.assertFalse((old / "reports").exists())
+        self.assertFalse((new / "reports").exists())
+        self.assertEqual(single, comparison["baseline"])
+        self.assertEqual(single["durations"]["target_duration_sec"]["count"], 0)
+        self.assertEqual(comparison, self.invoke(old, new)[0])
 
     def test_single_job_and_reanalysis(self):
         job = self.make_job("初始任务", ["pass", "fail", "TIMEOUT", "CANCELLED", "PREPARE_ERROR"])
         update(folder(job) / "result.json", cleanup_status="failed")
         data, paths = self.invoke(job)
-        self.assertEqual(paths["report_dir"], job / "reports")
+        self.assertTrue(paths["report_dir"].name.startswith("job-"))
         self.assertEqual(data["overall_pass_rate"], 0.2)
         self.assertEqual(data["valid_pass_rate"], 0.5)
         self.assertEqual(data["valid_evaluation_rate"], 0.4)
@@ -188,15 +198,14 @@ class AnalysisTest(unittest.TestCase):
                 next_paths[filename].read_text(encoding="utf-8"),
             )
 
-    def test_legacy_windows_paths_bom_and_redirected_console(self):
+    def test_windows_paths_bom_and_redirected_console(self):
         task = "归档 #1"
         job = self.make_job("中文 空格", ["pass"], tasks=(task,))
         result = folder(job, task) / "result.json"
         link = read(result)["evidence_path"]
-        update(result, evidence_path=link.replace("/", "\\"))
         for item in job.rglob("*.json"):
             obj = json.dumps(read(item), ensure_ascii=False, indent=2)
-            encoding = "utf-16" if item.parent.name == "verifier" else "utf-8-sig"
+            encoding = "utf-8-sig"
             item.write_text(obj, encoding=encoding, newline="\r\n")
         with patch.dict(os.environ, PYTHONIOENCODING="cp936"):
             data, paths = self.invoke(job)
@@ -204,7 +213,7 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(data["trials"][0]["reason"], "核对工单")
         for key in ("html", "markdown"):
             document = paths[key].read_text(encoding="utf-8")
-            self.assertIn("../" + quote(link), document)
+            self.assertIn("../../" + quote(link), document)
             self.assertNotIn(str(job), document)
         update(result, evidence_path=r"..\outside.json")
         self.invoke(job, error="evidence_path")
@@ -236,7 +245,9 @@ class AnalysisTest(unittest.TestCase):
 
     def test_rejudge_keeps_denominator_and_unknown(self):
         job = self.make_job("重评", ["pass"] * 8 + ["INSUFFICIENT_EVIDENCE"] * 2, "rejudge")
-        update(folder(job) / "metrics.json", actual_models={"judge": ["judge-model"]})
+        set_models(folder(job), {
+            "judge": ["judge-model"], "target": ["old-target"]
+        })
         data, files = self.invoke(job)
         self.assertEqual(data["actual_models"], {"judge": ["judge-model"]})
         self.assertNotIn("Target 实际模型", files["markdown"].read_text(encoding="utf-8"))
@@ -289,6 +300,24 @@ class AnalysisTest(unittest.TestCase):
         self.assertIsNone(data["paired"]["pass_rate_delta"])
         self.assertIsNone(data["paired"]["average_reward_delta"])
 
+    def test_running_job_cannot_claim_the_final_report(self):
+        job = self.make_job("pending", ["pass"])
+        update(job / "status.json", state="RUNNING", terminal=0)
+        data, files = self.invoke(job)
+        self.assertTrue(data["partial"])
+        self.assertTrue(files["report_dir"].name.startswith("partial-"))
+        update(job / "status.json", state="FINISHED", terminal=1)
+        self.assertTrue(self.invoke(job)[1]["report_dir"].name.startswith("job-"))
+
+    def test_blocked_during_cleanup_is_not_scored(self):
+        job = self.make_job("blocked", ["pass"])
+        update(job / "status.json", state="RECOVERY_REQUIRED", terminal=0)
+        update(folder(job) / "result.json", phase="CLEANING", recovery_reason="清理暂停")
+        data, files = self.invoke(job)
+        self.assertEqual(data["valid"], 0)
+        self.assertEqual(data["trials"][0]["reason"], "清理暂停")
+        self.assertIn("CLEANING | N/A | 清理暂停", files["markdown"].read_text(encoding="utf-8"))
+
     def test_partial_zero_and_nearest_rank(self):
         job = self.make_job("unfinished", ["TIMEOUT"] * 21)
         shutil.rmtree(folder(job, repeat=4))
@@ -322,9 +351,9 @@ class AnalysisTest(unittest.TestCase):
         one = self.make_job("model-one", ["pass"])
         two = self.make_job("model-two", ["pass"])
         update(
-            one / "manifest.json", model_config={"model": "test/test-model", "key": "private-key"}
+            one / "manifest.json", model="test/test-model", instance_id="private-key"
         )
-        update(two / "manifest.json", model_config={"model": "<script>unsafe</script>"})
+        update(two / "manifest.json", model="<script>unsafe</script>")
         for candidate in (None, two):
             _, files = self.invoke(one, candidate)
             for key in ("summary", "markdown", "html"):
@@ -337,26 +366,25 @@ class AnalysisTest(unittest.TestCase):
 
     def test_runtime_and_actual_models_by_role(self):
         job = self.make_job("runtime", ["pass", "TIMEOUT"])
-        update(job / "manifest.json", runtime_version="2.3", model_config={"model": "alias"})
+        update(job / "manifest.json", runtime_version="2.3", model="alias")
         first = {"target": ["a", "b"], "user": [], "judge": ["<img>![x](url)"]}
-        update(folder(job) / "metrics.json", actual_models=first)
-        update(folder(job, repeat=2) / "metrics.json", actual_models={"target": ["b", "c"]})
-        legacy = self.make_job("legacy", ["pass"])
-        update(legacy / "manifest.json", model_config={"model": "configured-only"})
-        data, files = self.invoke(job, legacy)
+        set_models(folder(job), first)
+        set_models(folder(job, repeat=2), {"target": ["b", "c"]})
+        candidate = self.make_job("candidate", ["pass"])
+        update(candidate / "manifest.json", model="configured-only")
+        data, files = self.invoke(job, candidate)
         baseline = data["baseline"]
         self.assertEqual(baseline["model"], "alias")
         self.assertEqual(baseline["runtime_version"], "2.3")
-        self.assertEqual(baseline["adapter_version"], "0.1")
         self.assertEqual(baseline["trials"][0]["metrics"]["actual_models"], first)
         self.assertEqual(
             baseline["actual_models"], {"target": ["a", "b", "c"], "judge": first["judge"]}
         )
-        self.assertIsNone(data["candidate"]["runtime_version"])
+        self.assertEqual(data["candidate"]["runtime_version"], "1.2")
         self.assertEqual(data["candidate"]["actual_models"], {})
         for key in ("html", "markdown"):
             rendered = files[key].read_text(encoding="utf-8")
-            for value in ("运行态 test 2.3", "适配器版本 0.1", "配置模型", "Target 实际模型", "a、b、c"):
+            for value in ("运行态 test 2.3", "配置模型", "Target 实际模型", "a、b、c"):
                 self.assertIn(value, rendered)
             self.assertNotIn("<img>", rendered)
             if key == "markdown":
@@ -365,8 +393,14 @@ class AnalysisTest(unittest.TestCase):
     def test_invalid_model_metadata(self):
         job = self.make_job("invalid", ["pass"])
         for value in ([], {"target": "alias"}, {"judge": [{}]}, {"credentials": ["secret"]}):
-            update(folder(job) / "metrics.json", actual_models=value)
+            set_models(folder(job), value)
             self.invoke(job, error="actual_models")
+        self.assertFalse((job / "reports").exists())
+
+    def test_scored_trial_must_supply_its_own_reason(self):
+        job = self.make_job("incomplete", ["pass"])
+        update(folder(job) / "result.json", reason=None, error={"message": "only an error"})
+        self.invoke(job, error="reason")
         self.assertFalse((job / "reports").exists())
 
     def test_invalid_archives_do_not_publish(self):
@@ -375,12 +409,15 @@ class AnalysisTest(unittest.TestCase):
         for value in (True, -1, 1.2):
             update(path, reward=value)
             self.invoke(job, error="reward")
+        # Even two valid indices must not be swapped across trial folders.
         update(path, reward=1, repeat_index=2)
+        update(folder(job, repeat=2) / "result.json", repeat_index=1)
         self.invoke(job, error="repeat_index")
+        update(folder(job, repeat=2) / "result.json", repeat_index=2)
         path.write_text('{"reward":NaN}', encoding="utf-8")
         self.invoke(job, error="NaN")
-        update(job / "manifest.json", protocol_version="2.0")
-        self.invoke(job, error="不支持的协议")
+        update(job / "manifest.json", repeat=0)
+        self.invoke(job, error="repeat")
         self.assertFalse((job / "reports").exists())
 
     def test_reject_links_outside_job(self):

@@ -1,21 +1,16 @@
-# Job 结果协议 1.x
+# Job 结果协议
 
-分析以已落盘的 Trial 为准。Job 目录、相对路径及编号须一致，不依赖原任务包或运行态。分析不会读取或执行交付物和原生会话内容。
-
-结果文件按 UTF-8 读取，支持 UTF-8 BOM 和 CRLF，也能读取 Windows PowerShell 5.1 默认重定向产生的带 BOM 的 UTF-16 JSON。任务名须可用作 Windows 文件名，同一计划中的任务名不能仅有大小写差异。结果目录内拒绝符号链接和 Windows 目录联接。旧归档中 `evidence_path` 的反斜杠会转为斜杠，并与该 Trial 的标准索引相对路径逐字核对。
+统计脚本读取下列 UTF-8 文件，不打开原生会话或交付物，也不依赖原任务和 CLI。任务名须在忽略大小写后唯一，能作为 Windows 文件名。拒绝链接和目录联接。`evidence_path` 只能指向本试次的 `target/evidence.json`，使用相对路径和正斜杠。
 
 | 文件 | 如何使用 |
 |---|---|
-| `manifest.json` | 读取协议版本、运行态及可选的 `runtime_version`、适配器版本 `adapter_version`、创建时间与任务列表。任务包含 `task_id`、`input_hash`、`eval_hash`、`snapshot_path`。 |
-| `config.json` | `mode` 为 full 或 rejudge。每个任务的重复编号从 1 到 `repeat`。 |
-| `status.json` | 核对 Job ID、当前状态和计划数。`planned` 等于任务数乘重复次数。 |
-| `trials/<task_id>/<trial_id>/result.json` | 按 Task 和 `repeat_index` 对齐。仅 `phase=TERMINAL` 计为终态。仅 `outcome=COMPLETED` 可给出 pass/fail 和 0 至 1 的有限数值评分。 |
-| 同目录 `metrics.json` | 可用耗时按秒记录。Token 用量按角色和指标分开统计。可选字段 `actual_models` 以角色名为键，值为模型名称数组。缺失值不计入样本。 |
-| 同目录 `verifier/` | 若明细未提供原因，可从 `reward-details.json` 或重评时的 `insufficient-evidence.json` 补读原因。 |
+| `manifest.json` | 读取 `job_id`、`mode`（full 或 rejudge）、`repeat`、CLI 信息、创建时间和任务列表。任务包含 `task_id`、`input_hash`、`eval_hash`。 |
+| `status.json` | 核对 `job_id`、`state`、`planned` 和 `terminal`。计划数等于任务数乘重复次数。 |
+| `trials/<task_id>/<trial_id>/result.json` | 按任务和 `repeat_index` 对齐。计数以 `phase=TERMINAL` 的试次为准。仅 `outcome=COMPLETED` 可给出判定与评分。直接读 `reason` 和 `metrics`，耗时以秒计，Token 按角色和指标分开。 |
 
 ## 单 Job
 
-`summary.json` 的 `model` 只保留 `manifest.json` 中的配置模型 `model_config.model`。`actual_models` 按 `target`、`user`、`judge` 分别汇总本次 Job 已记录的实际模型并去重，保留各 Trial 的原始明细。重评只展示本次 Judge 的实际模型。旧归档和采集缺失的角色显示 N/A，不用配置值推断。
+配置模型来自 `manifest.json` 的 `model`。各试次的 `metrics.actual_models` 按 `target`、`user`、`judge` 去重汇总。重评只展示本次 Judge 的实际模型。缺失时显示 N/A，不用配置值推断。
 
 总体通过率以计划数为分母，有效通过率以有效判定数为分母。有效评估率和完成率的分母都是计划数。只对有效判定计算平均分。异常和取消不记业务失败。清理失败单列，不修改分数。P95 使用从小到大排序后第 `ceil(0.95 × 样本数)` 个值。无可用样本或分母为零时，JSON 为 null，文档显示 N/A。
 
@@ -27,6 +22,6 @@
 
 ## 输出
 
-首份完整报告为基线 Job 目录下的 `reports/summary.json`、`reports/report.md`、`reports/report.html`。部分报告、重新分析和对比分别写入 `reports/partial-*`、`reports/reanalysis-*` 和 `reports/compare-*` 新目录。任务明细可链接到该条归档的 `target/evidence.json`。历史证据与状态保持原样。
+默认只输出统计 JSON。加 `--report` 后在基线 Job 的 `reports/` 下新建独立目录，包含 `summary.json`、`report.md`、`report.html`。完整、部分和对比报告分别以 `job-`、`partial-`、`compare-` 开头。历史报告、证据与状态保持原样。
 
 Markdown 和 HTML 中的证据链接使用相对 URL，中文、空格及 `#` 等字符会编码。基线与对照在不同盘符或不同网络共享上时，对照明细改为显示 Job 内的相对路径，可从对照 Job 根目录打开。证据链接不嵌入绝对文件地址。

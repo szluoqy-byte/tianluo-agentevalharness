@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "task-template"
+TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "eval-skill.md.in"
 FIELDS = {"task_id", "instruction", "rubric", "user", "max_user_replies"}
 
 
@@ -38,7 +38,7 @@ def validate(cases: list) -> None:
             if key == "user" and key not in case:
                 continue
             value = case.get(key)
-            if not isinstance(value, str) or not value.strip():
+            if not isinstance(value, str) or not value.removeprefix("\ufeff").strip():
                 raise ValueError(f"第 {index} 条任务缺少非空字符串 {key}")
         name = case["task_id"]
         if not portable_name(name):
@@ -54,8 +54,7 @@ def validate(cases: list) -> None:
 
 def create(cases: list, output: Path) -> None:
     validate(cases)
-    base = (TEMPLATE / "task.toml").read_text(encoding="utf-8-sig")
-    template = (TEMPLATE / "tests/eval-skill/SKILL.md.in").read_text(encoding="utf-8-sig")
+    template = TEMPLATE.read_text(encoding="utf-8-sig")
     output.mkdir(parents=True)  # Never add files to an existing dataset.
     try:
         for case in cases:
@@ -63,11 +62,11 @@ def create(cases: list, output: Path) -> None:
             skill = task / "tests" / "eval-skill"
             skill.mkdir(parents=True)
             (task / "instruction.md").write_text(case["instruction"], encoding="utf-8", newline="\n")
-            config = base
             if "user" in case:
                 (task / "user.md").write_text(case["user"], encoding="utf-8", newline="\n")
-                config += f"\n[tianluo]\nmax_user_replies = {case.get('max_user_replies', 5)}\n"
-            (task / "task.toml").write_text(config, encoding="utf-8", newline="\n")
+            if "max_user_replies" in case:
+                config = f"max_user_replies = {case['max_user_replies']}\n"
+                (task / "task.toml").write_text(config, encoding="utf-8", newline="\n")
             suffix = hashlib.sha256(case["task_id"].encode("utf-8")).hexdigest()[:12]
             content = template.replace("{{eval_name}}", f"grade-{suffix}")
             (skill / "SKILL.md").write_text(

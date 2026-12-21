@@ -8,10 +8,8 @@ import sys
 from pathlib import Path
 from time import monotonic
 
-from ..adapters.registry import installed_specs
 from ..processes import detached, stop_tree
-from .recovery import RecoveryRequired
-from .store import write
+from .store import RecoveryRequired, read, write
 
 
 def _bash():
@@ -56,7 +54,25 @@ async def script(trial, phase):
     if not source:
         return
     folder = trial.path / "environment"
-    folder.mkdir(exist_ok=True)
+    receipt = folder / f"{phase}.json"
+    stage = "PREPARING" if phase == "prepare" else "CLEANING"
+    if trial.phase == stage:
+        # Persisting the phase already records intent. Never rerun without a receipt.
+        try:
+            code = read(receipt)["exit_code"]
+            if type(code) is not int:
+                raise ValueError("无效的退出码")
+        except (OSError, ValueError, KeyError) as exc:
+            raise RecoveryRequired("环境脚本中断，须先核实副作用") from exc
+    else:
+        folder.mkdir(exist_ok=True)
+        receipt.unlink(missing_ok=True)
+        code = await _run(trial, phase, source, folder, stage)
+    if code:
+        raise RuntimeError(f"{phase} 退出码 {code}，请查看 environment/{phase}.log")
+
+
+async def _run(trial, phase, source, folder, stage):
     cwd = trial.cwd("target")
     cwd.mkdir(parents=True, exist_ok=True)
     env = {
@@ -69,13 +85,16 @@ async def script(trial, phase):
         "TL_OUTPUT_DIR": str(folder),
     }
     env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-    private = {os.path.normcase(name) for spec in installed_specs() for name in spec.secret_env}
-    env = {key: value for key, value in env.items() if os.path.normcase(key) not in private}
+    for key in (
+        "OPENCODE_CONFIG_CONTENT", "OPENCODE_SERVER_PASSWORD", "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+    ):
+        env.pop(key, None)
     command = script_command(source)
     start = monotonic()
     with (folder / f"{phase}.log").open("ab") as log:
-        trial.state["environment"] = phase
-        trial.checkpoint()
+        trial.save(stage)
         try:
             proc = await asyncio.create_subprocess_exec(
                 *command,
@@ -88,8 +107,6 @@ async def script(trial, phase):
             )
         except OSError:
             write(folder / f"{phase}.json", {"exit_code": 127, "duration_sec": monotonic() - start})
-            trial.state.pop("environment")
-            trial.checkpoint()
             raise
         try:
             async with asyncio.timeout(trial.task.environment_timeout):
@@ -103,14 +120,11 @@ async def script(trial, phase):
                 try:
                     await asyncio.to_thread(stop_tree, proc.pid, force=True)
                     await asyncio.wait_for(proc.wait(), timeout=5)
-                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as exc:
                     if proc.returncode is None:
                         raise RecoveryRequired("无法确认环境脚本及其子进程停止，请核实后恢复") from exc
             write(
                 folder / f"{phase}.json",
                 {"exit_code": proc.returncode, "duration_sec": monotonic() - start},
             )
-            trial.state.pop("environment")
-            trial.checkpoint()
-    if proc.returncode:
-        raise RuntimeError(f"{phase} 退出码 {proc.returncode}，请查看 environment/{phase}.log")
+    return proc.returncode

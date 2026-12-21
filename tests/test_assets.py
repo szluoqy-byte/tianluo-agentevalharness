@@ -41,7 +41,7 @@ class AssetContractTests(unittest.TestCase):
         return result.stdout
 
     def review(self, path, code=0):
-        return json.loads(self.run_cli(self.reviewer, path, "--json", code=code))
+        return json.loads(self.run_cli(self.reviewer, path, code=code))
 
     def assert_invalid(self, dataset=None):
         base = dataset or self.dataset
@@ -77,10 +77,14 @@ class AssetContractTests(unittest.TestCase):
         self.assertEqual(
             cases[0]["instruction"].encode(), (total.path / "instruction.md").read_bytes()
         )
+        self.assertFalse((total.path / "task.toml").exists())
+        self.assertEqual([total], load_tasks(total.path))
+        self.assertEqual((600, 300), (total.target_timeout, total.judge_timeout))
         self.assertFalse((total.path / "user.md").exists())
         self.assertNotEqual(owner.eval_name, total.eval_name)
         self.assertIn(cases[1]["rubric"], (owner.eval_skill / "SKILL.md").read_text(encoding="utf-8"))
         self.assertEqual(3, owner.max_user_replies)
+        self.assertEqual((owner.path / "task.toml").read_bytes(), b"max_user_replies = 3\n")
         self.assertEqual(cases[1]["user"], (owner.path / "user.md").read_text(encoding="utf-8"))
 
     def test_windows_input_files_and_exact_instruction_bytes(self):
@@ -96,7 +100,6 @@ class AssetContractTests(unittest.TestCase):
             self.assertEqual(
                 (item.path / "instruction.md").read_bytes(), case["instruction"].encode()
             )
-            self.assertNotIn(b"\r", (item.path / "task.toml").read_bytes())
 
     def test_portable_task_ids_and_device_names(self):
         case = {"task_id": "ok", "instruction": "question", "rubric": "rule"}
@@ -106,12 +109,9 @@ class AssetContractTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.run_cli(self.creator, "--out", other, stdin=[dict(case, task_id=name)], code=2)
                 self.assertFalse(other.exists())
-                (folder / "task.toml").write_text(f'[tianluo]\ntask_id="{name}"', encoding="utf-8")
-                self.assert_invalid()
         self.run_cli(self.creator, "--out", other, stdin=[case, dict(case, task_id="OK")], code=2)
-        (folder / "task.toml").write_text('[tianluo]\ntask_id="ok"', encoding="utf-8")
-        second = shutil.copytree(folder, folder.parent / "second")
-        (second / "task.toml").write_text('[tianluo]\ntask_id="OK"', encoding="utf-8")
+        # Task identity has exactly one source, even for a copied task.
+        (folder / "task.toml").write_text('task_id="other"', encoding="utf-8")
         self.assert_invalid()
 
     def test_windows_script_selection_and_snapshot(self):
@@ -120,15 +120,17 @@ class AssetContractTests(unittest.TestCase):
         scripts.mkdir()
         (scripts / "prepare.ps1").write_bytes("throw '禁止运行'\r\n".encode("utf-8-sig"))
         (scripts / "cleanup.py").write_text("raise AssertionError()", encoding="utf-8")
-        self.assertTrue(self.review(self.dataset)["ok"])
+        (reviewed,) = self.review(self.dataset)["tasks"]
+        self.assertEqual(reviewed["prepare"], str(scripts / "prepare.ps1"))
+        self.assertEqual(reviewed["cleanup"], str(scripts / "cleanup.py"))
         (original,) = load_tasks(self.dataset)
         self.assertEqual(original.prepare, scripts / "prepare.ps1")
         self.assertEqual(original.cleanup, scripts / "cleanup.py")
         (scripts / "prepare.sh").touch()
         self.assert_invalid()
         config = (
-            "[tianluo]\r\neval_skill='tests\\eval-skill'\r\n"
-            "[tianluo.environment]\r\nprepare='environment\\prepare.ps1'\r\n"
+            "eval_skill='tests\\eval-skill'\r\n"
+            "prepare='environment\\prepare.ps1'\r\n"
         )
         (folder / "task.toml").write_bytes(config.encode("utf-8-sig"))
         for path in (folder / "instruction.md", folder / "user.md", original.eval_skill / "SKILL.md"):
@@ -149,6 +151,7 @@ class AssetContractTests(unittest.TestCase):
             dict(valid, task_id="../other"),
             valid,
             dict(valid, task_id="new", user=" "),
+            dict(valid, task_id="new", instruction="\ufeff \n"),
             dict(valid, task_id="second", user="角色", max_user_replies=True),
         ):
             self.run_cli(self.creator, "--out", self.dataset, stdin=[valid, bad], code=2)
@@ -170,8 +173,8 @@ class AssetContractTests(unittest.TestCase):
         )
         (scripts / "cleanup.sh").write_text("exit 1\n", encoding="utf-8")
         (folder / "task.toml").write_text(
-            '[tianluo]\neval_skill="../../shared/eval-skills/ticket"\n'
-            "[tianluo.environment]\ntimeout_sec=21.5\n"
+            'eval_skill="../../shared/eval-skills/ticket"\n'
+            "environment_timeout=21.5\n"
             'prepare="../../shared/environment/scripts/setup.py"\n'
             'cleanup="../../shared/environment/scripts/cleanup.sh"\n',
             encoding="utf-8",
@@ -219,11 +222,18 @@ class AssetContractTests(unittest.TestCase):
         self.assert_invalid()
         shutil.rmtree(bad)
         shutil.copytree(folder, bad)
-        (bad / "task.toml").write_text('[tianluo]\ntask_id="ticket-001"', encoding="utf-8")
+        (bad / "task.toml").write_text('task_id="ticket-001"', encoding="utf-8")
         self.assert_invalid()
         shutil.rmtree(folder)
         shutil.rmtree(bad)
         self.assert_invalid()
+
+    def test_timeout_options_are_flat_and_independent(self):
+        folder = self.ticket()
+        (folder / "task.toml").write_text("target_timeout=12\njudge_timeout=3.5", encoding="utf-8")
+        (entry,) = load_tasks(folder)
+        self.assertEqual((entry.target_timeout, entry.judge_timeout), (12, 3.5))
+        self.assertTrue(self.review(folder)["ok"])
 
     def test_explicit_invalid_references_never_fall_back(self):
         folder = self.ticket()
@@ -232,14 +242,17 @@ class AssetContractTests(unittest.TestCase):
         prepare.write_text("exit 0", encoding="utf-8")
         self.assertEqual(prepare, load_tasks(self.dataset)[0].prepare)
         for bad in (
-            '[tianluo]\neval_skill="no-such-evaluator"',
-            '[tianluo.environment]\nprepare="missing.py"',
-            '[tianluo.environment]\ncleanup="user.md"',
-            "[tianluo]\nmax_user_replies=true",
-            "[tianluo]\nmax_user_replies=0",
-            "[agent]\ntimeout_sec=inf",
-            "[verifier]\ntimeout_sec=-1",
-            '[tianluo]\ntask_id="../outside"',
+            'eval_skill="no-such-evaluator"',
+            'prepare="missing.py"',
+            'cleanup="user.md"',
+            "max_user_replies=true",
+            "max_user_replies=0",
+            "target_timeout=inf",
+            "[agent]\ntimeout_sec=30",
+            "environment_timeout=false",
+            "target_timeout=" + "1" * 400,
+            "judge_timeout=-1",
+            'task_id="../outside"',
             "bad TOML",
         ):
             with self.subTest(config=bad):
@@ -254,7 +267,7 @@ class AssetContractTests(unittest.TestCase):
             str(out), "../../../outside", r"..\..\..\outside", r"C:\windows",
             r"C:relative", r"\root", r"\\server\share", r"\\?\C:\windows", "dir:file",
         ):
-            (folder / "task.toml").write_text(f"[tianluo]\neval_skill='{bad}'", encoding="utf-8")
+            (folder / "task.toml").write_text(f"eval_skill='{bad}'", encoding="utf-8")
             self.assert_invalid()
 
     @unittest.skipUnless(os.name == "nt", "Windows junctions")
@@ -296,6 +309,18 @@ class AssetContractTests(unittest.TestCase):
         (copied,) = snapshot_tasks(self.dataset, self.work / "frozen")
         self.assertFalse((copied.eval_skill / "scripts").is_symlink())
 
+    @unittest.skipIf(os.name == "nt", "Requires symbolic link privilege on Windows")
+    def test_unsafe_task_does_not_hide_its_sibling(self):
+        folder = self.ticket()
+        outside = shutil.copytree(self.dataset, self.work / "outside")
+        link = folder.parent / "external"
+        link.symlink_to(outside, target_is_directory=True)
+        self.assert_invalid(link)
+        result = self.review(self.dataset, code=1)
+        self.assertEqual(2, result["task_count"])
+        self.assertEqual([folder.name], [t["task_id"] for t in result["tasks"] if t["valid"]])
+        self.assertEqual([folder.name], [t.task_id for t in load_tasks(folder)])
+
     def test_user_and_eval_headers(self):
         folder = self.ticket()
         for text in (b"\t \n", b"\xff"):
@@ -309,15 +334,34 @@ class AssetContractTests(unittest.TestCase):
             "---\nname: case\n---\nbody",
             "---\nname: ../bad\ndescription: ok\n---\nbody",
             "---\nname: con\ndescription: ok\n---\nbody",
+            "\n---\nname: test\ndescription: ok\n---\nbody",
+            "---\nname: 'test\ndescription: ok\n---\nbody",
         ):
             entry.write_text(bad, encoding="utf-8")
             self.assert_invalid()
-        entry.write_text("---\nname: grade-test\ndescription: ok\n---\n凭感觉评分", encoding="utf-8")
-        result = self.review(self.dataset)
-        self.assertTrue(result["ok"])
-        self.assertTrue(
-            any(i["severity"] == "warning" and i["path"] == str(entry) for i in result["issues"])
+
+    def test_review_leaves_business_judgment_to_agent(self):
+        folder = self.ticket()
+        self.assertFalse((folder / "task.toml").exists())
+        (folder / "instruction.md").write_text("请核实负责人，不要追问地址。", encoding="utf-8")
+        (folder / "tests/eval-skill/SKILL.md").write_text(
+            "---\nname: grade-test\ndescription: ok\n---\n禁止凭感觉评分。",
+            encoding="utf-8",
         )
+        result = self.review(folder)
+        self.assertEqual([], result["issues"])
+        self.assertEqual(5, result["tasks"][0]["max_user_replies"])
+        (frozen,) = snapshot_tasks(folder, self.work / "snapshot")
+        self.assertEqual(5, frozen.max_user_replies)
+
+    def test_dataset_inside_tasks_or_named_tasks(self):
+        self.ticket()
+        for path in (self.work / "tasks/my-eval", self.work / "named/tasks"):
+            shutil.copytree(self.dataset, path)
+            for entry in (path, path / "tasks", path / "tasks/ticket-001"):
+                with self.subTest(path=entry):
+                    self.assertEqual(self.review(entry)["task_count"], 1)
+                    self.assertEqual([t.task_id for t in load_tasks(entry)], ["ticket-001"])
 
     def test_task_inventory(self):
         count = 100 if os.environ.get("TL_LARGE_TESTS") == "1" else 3
@@ -350,7 +394,7 @@ class AssetContractTests(unittest.TestCase):
             )
             self.assertEqual(
                 "pass" if index < 2 else "fail",
-                json.loads((output / "reward-details.json").read_text(encoding="utf-8"))["verdict"],
+                json.loads((output / "reward.json").read_text(encoding="utf-8"))["verdict"],
             )
 
 

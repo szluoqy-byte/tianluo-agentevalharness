@@ -1,4 +1,4 @@
-"""Watch one CLI process independently of the Job worker, including across resume."""
+"""Watch one CLI process independently of the calling process, including across resume."""
 
 import os
 import subprocess
@@ -6,16 +6,17 @@ import sys
 from pathlib import Path
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from runtime.core.store import replace
 from runtime.processes import detached, stop_tree
 
 
-def run(folder, command):
+def run(folder, sid, command):
     # Only this process, while it still owns the child, may signal its group.
-    # A resumed worker uses a stop request, never a PID read from a Job file.
+    # A resumed command uses a stop request, never a PID read from a Job file.
     cancel = folder / "stop"
-    (folder / "started").touch(exist_ok=False)
+    with (folder / "started").open("x", encoding="ascii") as marker:
+        marker.write(sid)
     if cancel.exists():
         return 130
     with (folder / "prompt.txt").open("rb") as prompt, (folder / "events.jsonl").open("xb") as log:
@@ -40,7 +41,7 @@ def run(folder, command):
                         break
                 if child.poll() is None:
                     # No exit receipt until the process is known to have stopped.
-                    raise RuntimeError("无法确认 Claude Code 子进程已停止")
+                    raise RuntimeError("无法确认 CLI 子进程已停止")
                 return 130
             try:
                 child.wait(timeout=0.15)
@@ -51,7 +52,7 @@ def run(folder, command):
 
 if __name__ == "__main__":
     path = Path(sys.argv[1])
-    code = run(path, sys.argv[2:])
+    code = run(path, sys.argv[2], sys.argv[3:])
     temp = path / "exit.tmp"
     temp.write_text(str(code), encoding="ascii")
     replace(temp, path / "exit")

@@ -3,69 +3,32 @@
 
 import argparse
 import json
-import os
 import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 from protocol import load_job, safe
-from report import render
 from summary import compare, summarize
 
 
 def publish(data, job, candidate):
+    from report import render
+
     reports = safe(job / "reports")
     reports.mkdir(exist_ok=True)
-    kind = "compare" if candidate else ("partial" if data["partial"] else "reanalysis")
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    kind = "compare" if candidate else ("partial" if data["partial"] else "job")
     names = {"summary": "summary.json", "markdown": "report.md", "html": "report.html"}
+    # Publish the directory once. Simultaneous callers never share or overwrite files.
     with tempfile.TemporaryDirectory(dir=reports, prefix=".building-") as temporary:
         stage = Path(temporary)
-        version = reports / f"{kind}-{stamp}-{stage.name[-8:]}"
-        destination = reports
-        if kind != "reanalysis" or any(
-            safe(reports / n).exists() for n in names.values()
-        ):
-            destination = version
-
-        def prepare(path):
-            markdown, page = render(data, job, path, candidate)
-            summary = json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2)
-            for name, content in (
-                ("markdown", markdown),
-                ("html", page),
-                ("summary", summary + "\n"),
-            ):
-                with (stage / names[name]).open("w", encoding="utf-8", newline="\n") as stream:
-                    stream.write(content)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-
-        prepare(destination)
-        # Publish the original filenames exactly once, even with simultaneous readers/writers.
-        # summary.json is the completion marker. Never replace another invocation's files.
-        if destination == reports:
-            published = []
-            try:
-                for name in ("html", "markdown", "summary"):
-                    target = reports / names[name]
-                    source = stage / names[name]
-                    if os.name == "nt":
-                        # Windows rename fails on a collision and works without hard links.
-                        source.rename(target)
-                    else:
-                        os.link(source, target)
-                    published.append(target)
-            except OSError as exc:
-                for target in published:
-                    target.unlink()
-                if not isinstance(exc, FileExistsError):
-                    raise
-                destination = version
-                prepare(version)
-        if destination == version:
-            stage.rename(destination)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        destination = reports / f"{kind}-{stamp}-{stage.name[-8:]}"
+        markdown, page = render(data, job, destination, candidate)
+        summary = json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2)
+        for key, content in (("markdown", markdown), ("html", page), ("summary", summary + "\n")):
+            (stage / names[key]).write_text(content, encoding="utf-8", newline="\n")
+        stage.rename(destination)
     return {"report_dir": str(destination), **{k: str(destination / v) for k, v in names.items()}}
 
 
@@ -75,6 +38,7 @@ def main():
         "--job", type=Path, required=True, help="要分析的 Job 目录，双 Job 时作为基线"
     )
     parser.add_argument("--compare", type=Path, help="可选的对照 Job 目录，变化按对照减基线计算")
+    parser.add_argument("--report", action="store_true", help="另存 JSON、Markdown 和 HTML 报告并返回路径")
     args = parser.parse_args()
     try:
         job = safe(args.job.expanduser()).resolve(strict=True)
@@ -82,11 +46,11 @@ def main():
         data = summarize(load_job(job))
         if candidate:
             data = compare(data, summarize(load_job(candidate)))
-        paths = publish(data, job, candidate)
+        result = publish(data, job, candidate) if args.report else data
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     except (OSError, ValueError, OverflowError, RecursionError) as exc:
-        print(f"无法生成报告 · {exc}", file=sys.stderr)
+        print(f"无法分析 Job · {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(paths, ensure_ascii=False))
     return 0
 
 

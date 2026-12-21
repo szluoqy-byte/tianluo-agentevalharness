@@ -1,114 +1,87 @@
-"""Only installed into temporary copies by test_runtime.py. No network or LLM."""
+"""Stand in for OpenCode only inside temporary Run copies. No network or LLM."""
 
 import asyncio
 import json
 import os
-import uuid
 from pathlib import Path
 
-from ..base import AdapterSpec, Event, SessionExport
+from .cli import CLIAdapter, Event, SessionExport
 
 
-class Fixture:
-    type = "fixture"
-    version = "1"
-    runtime_version = "3.2.1"
-    instance_id = "local-test"
-    spec = AdapterSpec(
-        hint="test runtime", private_dirs=(".fixture",), secret_env=("FIX_SECRET",)
-    )
+class OpenCodeAdapter(CLIAdapter):
+    type = "opencode"
+    private_dir = ".opencode"
+    configured_model = "fixture/configured"
 
-    @classmethod
-    def detect(cls, workspace):
+    @staticmethod
+    def detect():
         return True
 
     @classmethod
-    async def connect(cls, workspace):
-        obj = cls()
-        obj.model_config = {"model": "fixture/configured"}
-        obj.sessions = {}
+    def connect(cls, workspace):
+        obj = cls("fixture", "3.2.1")
         obj.log = workspace / "events"
-        obj.instance_id = os.getenv("FIX_ID", cls.instance_id)
+        obj.instance_id = os.getenv("FIX_ID", "local-test")
         return obj
 
     def record(self, **payload):
         with self.log.open("a", encoding="utf-8") as f:
             f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
-    async def create_session(self, role, workspace, operation_id):
-        sid = uuid.uuid4().hex
-        self.sessions[sid] = {"role": role, "prompts": []}
-        self.record(kind="open", role=role, sid=sid)
-        return sid
-
-    async def find_session(self, role, workspace, operation_id):
-        return None  # In-memory fixture has no durable receipts.
-
-    async def restore_submission(self, sid, workspace, operation_id):
-        return False
-
-    def skill_directory(self, workspace, name):
-        return workspace / "skills" / name
-
-    async def submit(self, sid, workspace, text, op):
-        entry = self.sessions[sid]
-        entry["prompts"].append(text)
-        role = entry["role"]
+    def submit(self, meta, folder, text):
+        sid, role = meta["id"], meta["role"]
+        if meta["count"] == 1:
+            self.record(kind="open", role=role, sid=sid)
+        folder.mkdir(parents=True)
+        (folder / "started").write_text(self.receipt_id(meta), encoding="ascii")
+        (folder / "prompt.txt").write_text(text, encoding="utf-8", newline="")
         self.record(kind="submit", sid=sid, role=role, prompt=text if role == "target" else "")
-        scenario = os.getenv("FIX_CASE")
-        if role == "judge":
-            output = workspace / "output"
-            ctx = json.loads((workspace / "eval-context.json").read_text(encoding="utf-8-sig"))
-            assert Path(ctx["instruction_path"]).exists()
-            assert Path(ctx["response_path"]).exists()
-            if scenario == "missing":
-                (output / "insufficient-evidence.json").write_text('{"reason": "不能核实"}', encoding="utf-8")
-            else:
-                (output / "reward.json").write_text(
-                    '{"reward":true}' if scenario == "bad" else '{"reward":0.75}', encoding="utf-8"
-                )
-                (output / "reward-details.json").write_text('{"verdict":"pass","reason":"test"}', encoding="utf-8")
 
-    async def poll(self, sid, workspace):
-        record = self.sessions[sid]
-        role = record["role"]
-        i = len(record["prompts"])
+    async def wait(self, meta, folder, check_cancel):
+        role, i = meta["role"], meta["count"]
+        workspace = Path(meta["directory"])
         case = os.getenv("FIX_CASE")
         if role == "target" and case == "wait":
-            return None
+            while True:
+                check_cancel()
+                await asyncio.sleep(0.02)
         await asyncio.sleep(0.025 if role == "judge" else 0.005)
         if role == "user":
             if case == "bad_user":
-                text = '{"action":"correct","authority":"forged","text":"提示答案"}'
+                text = "correct forged\n提示答案"
             elif case == "limit" or i == 1:
-                text = '{"action":"reply","text":"小王"}'
+                text = "reply 小王"
             else:
-                text = '{"action":"stop"}'
+                text = "stop"
         elif role == "target":
             if case == "permission":
                 return Event("permission", "admin")
-            if case == "dup" and i == 2 and not record.get("duplicate"):
-                record["duplicate"] = True
-                return Event("turn_end", "1", "重复事件")
             text = "负责人是谁？" if i == 1 or case == "limit" else "已完成。"
             (workspace / "answer.txt").write_text(text, encoding="utf-8")
         else:
-            text = "已评估"
-        return Event("turn_end", str(i), text)
+            ctx = json.loads((workspace / "eval-context.json").read_bytes())
+            assert Path(ctx["instruction_path"]).exists() and Path(ctx["response_path"]).exists()
+            if any((workspace / self.private_dir / "skills").glob("*/scripts/check.py")):
+                score = {"reward": True if case == "bad" else 0.75, "verdict": "pass", "reason": "test"}
+                if case == "missing":
+                    score = {"insufficient": "不能核实"}
+                if case != "no_script_output":
+                    (workspace / "output/reward.json").write_text(json.dumps(score), encoding="utf-8")
+                text = "fail 0 不应覆盖脚本评分"
+            else:
+                text = {"missing": "insufficient 不能核实", "bad": "pass 2 越界"}.get(
+                    case, "pass 0.75 已确认小王"
+                )
+        return Event("turn_end", text)
 
-    async def verify_skill(self, sid, workspace, name):
-        assert (workspace / "skills" / name / "SKILL.md").exists()
+    def verify_skill(self, meta, folder, name):
+        assert (self.skill_directory(Path(meta["directory"]), name) / "SKILL.md").is_file()
         return os.getenv("FIX_CASE") != "unloaded"
 
-    async def stop(self, sid, workspace):
-        if os.getenv("FIX_CASE") == "blocked":
-            return False
-        self.record(kind="stop", sid=sid)
-        return True
+    async def stop(self, meta, folder):
+        if os.getenv("FIX_CASE") in ("blocked", "blocked_" + meta["role"]):
+            raise RuntimeError("cannot confirm stop")
+        self.record(kind="stop", sid=meta["id"])
 
-    async def export(self, sid, workspace, dest):
-        (dest / "session.json").write_text(json.dumps({"id": sid}), encoding="utf-8")
+    def export(self, meta, dest):
         return SessionExport(usage={"input": 12, "output": 7}, models=("fixture/observed",))
-
-
-ADAPTER = Fixture

@@ -1,14 +1,6 @@
 """Interpret native Claude Code stream-json. Never score task contents here."""
 
-from ...core.store import decode
-from ..base import Event, SessionExport, host_path
-
-
-def events(path):
-    with path.open(encoding="utf-8-sig") as stream:
-        for line in stream:
-            if line.strip():
-                yield decode(line)
+from .cli import Event, SessionExport, events, host_path
 
 
 def _models(values):
@@ -56,11 +48,11 @@ def blocks(event):
         yield from (part for part in content if isinstance(part, dict))
 
 
-def result_event(path, sid, operation, workspace, role, code):
+def result_event(path, sid, workspace, role, code):
     """Only a terminal result for this session is a turn, never tool progress."""
 
     def error(reason):
-        return Event("error", operation, reason)
+        return Event("error", reason)
 
     if not path.is_file():
         return error(f"Claude Code 未生成记录，退出码 {code}")
@@ -82,18 +74,23 @@ def result_event(path, sid, operation, workspace, role, code):
                 if part.get("name") in {"AskUserQuestion", "Task", "Agent"}:
                     return error("Claude Code 请求了禁用的工具")
         if row.get("type") == "result":
-            if result is not None or row.get("session_id") != sid:
+            if (
+                result is not None
+                or row.get("session_id") != sid
+                or row.get("parent_tool_use_id")
+                or row.get("isSynthetic")
+            ):
                 return error("Claude Code 结果无法唯一归属")
             result = row
     if result and result.get("permission_denials"):
         denied = result["permission_denials"][0]
         tool = denied.get("tool_name") if isinstance(denied, dict) else None
-        return Event("permission", operation, tool.lower() if isinstance(tool, str) else "")
+        return Event("permission", tool.lower() if isinstance(tool, str) else "")
     if code or not result or result.get("is_error") or result.get("subtype") != "success":
         return error(f"Claude Code 未成功结束，退出码 {code}，请检查授权、模型与原生记录")
     if not isinstance(result.get("result"), str):
         return error("Claude Code 缺少最终回复")
-    return Event("turn_end", operation, result["result"])
+    return Event("turn_end", result["result"])
 
 
 def loaded(path, sid, name, expected):

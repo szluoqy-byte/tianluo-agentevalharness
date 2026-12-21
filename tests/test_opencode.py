@@ -7,105 +7,82 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
+import uuid
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/tianluo-eval-run/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from runtime.adapters.base import Event
-from runtime.adapters.opencode.adapter import OpenCodeAdapter, _loaded, _turn
+from runtime.adapters.cli import Event
+from runtime.adapters.opencode import OpenCodeAdapter, _loaded, _models
 from runtime.core.dialogue import decide
 
 
-class OpenCodeProtocol(unittest.IsolatedAsyncioTestCase):
-    def test_native_answers_keep_question_boundaries_and_respect_custom_input(self):
-        free = {"question": "负责人和优先级？", "options": [{"label": "待定"}]}
-        choices = [{"label": "A"}, {"label": "B"}]
-        multi = {"question": "相关模块？", "multiple": True, "custom": False, "options": choices}
-        event = Event("question", "que_1", questions=[free, multi])
-        answers = [["小王，P2"], ["A", "B"]]
-        raw = json.dumps({"action": "reply", "answers": answers})
-        self.assertEqual(decide(event, raw, ""), answers)
-        for invalid in ([["小王"], ["P2"], ["A", "B"]], [["小王", "P2"], ["A"]], [["小王"], ["C"]]):
-            with self.assertRaises(ValueError):
-                decide(event, json.dumps({"action": "reply", "answers": invalid}), "")
+class OpenCodeProtocol(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.path = self.work / "turn" / "events.jsonl"
+        self.path.parent.mkdir()
+        self.meta = {"role": "target", "native_id": "ses_a"}
 
-    def test_only_final_message_for_current_turn(self):
-        info = {
-            "role": "assistant",
-            "id": "m",
-            "parentID": "old",
-            "finish": "stop",
-            "time": {"completed": 100},
-        }
-        messages = [
-            {
-                "info": info,
-                "parts": [
-                    {"type": "reasoning", "text": "private"},
-                    {"type": "text", "text": "answer"},
-                ],
-            }
-        ]
-        self.assertIsNone(_turn([], "new"))
-        self.assertIsNone(_turn(messages, "new"))
-        info["parentID"] = "new"
-        self.assertEqual(_turn(messages, "new"), Event("turn_end", "m", "answer"))
-        info["finish"] = "tool-calls"
-        self.assertIsNone(_turn(messages, "new"))
+    def event(self, *rows, code=0):
+        with self.path.open("w", encoding="utf-8") as out:
+            for row in rows:
+                print(json.dumps({"sessionID": "ses_a", **row}), file=out)
+        return OpenCodeAdapter._result(self.path, self.meta, self.work, code)
 
-    def test_verify_specific_skill_directory(self):
-        state = {
-            "status": "completed",
-            "input": {"name": "evaluate"},
-            "metadata": {"dir": "/global/evaluate"},
-        }
-        messages = [{"parts": [{"type": "tool", "tool": "skill", "state": state}]}]
-        self.assertFalse(_loaded(messages, "evaluate", Path("/trial/evaluate")))
-        self.assertTrue(_loaded(messages, "evaluate", Path("/global/evaluate")))
+    def test_text_replies_must_be_explicit_and_authorized(self):
+        self.assertEqual(decide("reply 小王", ""), "小王")
+        self.assertEqual(decide('reply　"c:\\测试 1" 和 {a}', ""), '"c:\\测试 1" 和 {a}')
+        self.assertIsNone(decide("stop", ""))
+        correct = "correct 可纠正\n小王"
+        self.assertEqual(decide(correct, "答错时可纠正"), "小王")
+        for invalid in (correct, "correct\n小王", "", "reply", "stop x", "reply 小王\nstop", "小王"):
+            with self.subTest(raw=invalid), self.assertRaises(ValueError):
+                decide(invalid, "")
+
+    def test_only_accept_final_step_for_this_session(self):
+        start = {"type": "step_start"}
+        answer = {"type": "text", "part": {"text": "final"}}
+        progress = {"type": "text", "part": {"text": "progress"}}
+        tool = {"type": "step_finish", "part": {"reason": "tool-calls"}}
+        stop = {"type": "step_finish", "part": {"reason": "stop"}}
+        received = self.event(start, progress, tool, start, answer, stop)
+        self.assertEqual(received, Event("turn_end", "final"))
+        for rows in ([], [start, answer], [start, progress, tool], [{"type": "error"}, stop],
+                     [dict(answer, sessionID="ses_other"), stop],
+                     [start, {"type": "text", "part": {"sessionID": "ses_other"}}, stop]):
+            self.assertEqual(self.event(*rows).kind, "error")
+        self.assertEqual(self.event(answer, stop, code=1).kind, "error")
+
+    def test_skill_receipt_checked_against_local_directory_and_session(self):
+        state = {"status": "completed", "input": {"name": "grade"}, "metadata": {"dir": str(self.work)}}
+        row = {"type": "tool_use", "part": {"tool": "skill", "state": state}}
+        self.event(row)
+        self.assertTrue(_loaded(self.path, "ses_a", "grade", self.work))
+        self.assertFalse(_loaded(self.path, "ses_a", "grade", self.work / "other"))
+        self.assertFalse(_loaded(self.path, "ses_b", "grade", self.work))
         state["status"] = "error"
-        self.assertFalse(_loaded(messages, "evaluate", Path("/global/evaluate")))
+        self.event(row)
+        self.assertFalse(_loaded(self.path, "ses_a", "grade", self.work))
 
-    async def test_export_observes_only_session_assistant_models(self):
-        adapter = OpenCodeAdapter("http://127.0.0.1:4096")
-        sid = "ses_1"
-        adapter._directories[sid] = Path.cwd()
-        messages = [
-            {"info": {"sessionID": sid, "role": role, "providerID": "local", "modelID": model}}
-            for role, model in (
-                ("user", "requested"),
-                ("assistant", "first"),
-                ("assistant", "first"),
-                ("assistant", "second"),
-                ("assistant", None),
-            )
-        ]
-        messages.append(
-            {"info": {"sessionID": sid, "role": "assistant", "modelID": "failed", "error": "x"}}
-        )
-        adapter._get = AsyncMock(side_effect=[{"tokens": {"input": 5}}, messages])
-        with tempfile.TemporaryDirectory() as dest:
-            result = await adapter.export(sid, Path.cwd(), Path(dest))
-        self.assertEqual(result.usage, {"input": 5})
-        self.assertEqual(result.models, ("local/first", "local/second"))
+    def test_cli_denial_wins_over_zero_exit_code_and_final_text(self):
+        state = {"status": "error", "error": "The user rejected permission to use this tool."}
+        call = {"type": "tool_use", "part": {"tool": "bash", "state": state}}
+        stop = {"type": "step_finish", "part": {"reason": "stop"}}
+        self.assertEqual(self.event(call, stop), Event("permission", "bash"))
+        self.meta["role"] = "user"
+        state["status"] = "completed"
+        self.assertEqual(self.event(call, stop).kind, "error")
 
-    async def test_binding_and_session_boundaries(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(OpenCodeAdapter.detect(Path.cwd()))
-            for url in ["", "http://remote:4096", "http://u:p@127.0.0.1:4096"]:
-                with self.assertRaises(ValueError):
-                    OpenCodeAdapter(url)
-        adapter = OpenCodeAdapter("http://127.0.0.1:4096")
-        adapter._get = AsyncMock(return_value={"directory": "/other", "id": "ses_1"})
-        adapter._post = AsyncMock()
-        with self.assertRaises(RuntimeError):
-            await adapter.submit("ses_1", Path("/trial"), "hello", "op")
-        with self.assertRaises(ValueError):
-            await adapter.respond("ses_1", Path("/other"), Event("permission", "per_1"), [], "op")
-        adapter._post.assert_not_called()
+    def test_export_observes_only_successful_assistant_models(self):
+        messages = [{"info": {"role": role, "providerID": "test", "modelID": model}} for role, model in (
+            ("user", "requested"), ("assistant", "actual"), ("assistant", None),
+        )]
+        messages.append({"info": {"role": "assistant", "modelID": "failed", "error": "x"}})
+        self.assertEqual(list(_models(messages)), ["test/actual"])
 
 
 @unittest.skipUnless(
@@ -113,16 +90,10 @@ class OpenCodeProtocol(unittest.IsolatedAsyncioTestCase):
     "requires OpenCode CLI with local scripted responses",
 )
 class NativeOpenCode(unittest.TestCase):
-    def test_embedded_host(self):
-        self.run_from_skill(embedded=True)
-
-    def test_listening_host(self):
-        self.run_from_skill(embedded=False)
-
-    def run_from_skill(self, embedded):
+    def test_cli_host(self):
         from opencode_fixture import HOST_PROMPT, local_opencode
 
-        with local_opencode(native=True, embedded=embedded) as (root, requests):
+        with local_opencode() as (root, requests):
             work = root / "host project"
             work.mkdir()
             subprocess.run(
@@ -132,36 +103,30 @@ class NativeOpenCode(unittest.TestCase):
             shutil.copytree(ROOT / "examples/ticket", work / "ticket")
             args = [shutil.which("opencode"), "run", "--pure", "--format", "json"]
             env = {k: v for k, v in os.environ.items() if not k.startswith("TL_")}
-            if not embedded:
-                args.extend(["--attach", os.environ["TL_OPENCODE_URL"], "--dir", str(work)])
             proc = subprocess.run(
-                [*args, HOST_PROMPT], cwd=work, env=env, encoding="utf-8", capture_output=True, timeout=40
+                args, input=HOST_PROMPT, cwd=work, env=env, check=False,
+                encoding="utf-8", capture_output=True, timeout=40
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             events = [json.loads(row) for row in proc.stdout.splitlines() if row.startswith("{")]
             calls = [event["part"] for event in events if event["type"] == "tool_use"]
             self.assertEqual([call["tool"] for call in calls], ["skill", "bash"], proc.stdout[:900])
             skill = work / ".opencode/skills/tianluo-eval-run"
-            self.assertTrue(_loaded([{"parts": calls}], skill.name, skill))
+            self.assertEqual(Path(calls[0]["state"]["metadata"]["dir"]).resolve(), skill.resolve())
             output = calls[1]["state"].get("output", "")
             self.assertIn("job_dir", output, output[:600])
-            job = Path(json.loads(output)["job_dir"])
+            job = Path(json.loads(output.strip().splitlines()[-1])["job_dir"])
             self.assertEqual(job.parent, work / "jobs")
             manifest = json.loads((job / "manifest.json").read_text(encoding="utf-8-sig"))
             self.assertEqual(manifest["runtime_type"], "opencode")
-            self.assertEqual(manifest["model_config"].get("transport") == "managed", embedded)
-            deadline = time.monotonic() + 45
-            while True:
-                status = json.loads((job / "status.json").read_text(encoding="utf-8-sig"))
-                if status["report_state"] != "pending":
-                    break
-                if status["state"] == "RECOVERY_REQUIRED" or time.monotonic() > deadline:
-                    self.fail(str(status))
-                time.sleep(0.1)
-            self.assertEqual(status["report_state"], "generated")
-            summary = json.loads((job / "reports/summary.json").read_text(encoding="utf-8-sig"))
-            self.assertEqual(summary["passed"], 1, summary["trials"][0].get("error"))
-            self.assertEqual(set(summary["actual_models"]), {"target", "user", "judge"})
+            status = json.loads((job / "status.json").read_bytes())
+            self.assertEqual(status["state"], "FINISHED", status)
+            self.assertFalse((job / "reports").exists())
+            self.assertFalse((work / "ticket.json").exists())
+            self.assertTrue((job / "trials/ticket-001/trial-001/target/artifacts/ticket.json").is_file())
+            result = json.loads((job / "trials/ticket-001/trial-001/result.json").read_bytes())
+            self.assertEqual(result["verdict"], "pass", result)
+            self.assertEqual(set(result["metrics"]["actual_models"]), {"target", "user", "judge"})
             self.assertTrue(requests)
 
 
@@ -177,57 +142,48 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
         cls.root, cls.requests = cls.enterClassContext(local_opencode())
 
     async def asyncSetUp(self):
-        self.adapter = await OpenCodeAdapter.connect(self.root)
+        self.adapter = await asyncio.to_thread(OpenCodeAdapter.connect, self.root)
         self.work = self.root / ("临时工作空间 " + self._testMethodName)
         self.work.mkdir()
 
-    async def send(self, text, sid=None, role="target"):
-        a, path = self.adapter, self.work
-        sid = sid or await a.create_session(role, path, text)
-        await a.submit(sid, path, text, text)
+    async def send(self, text, meta=None, role="target"):
+        meta = meta or {"role": role, "id": str(uuid.uuid4()), "directory": str(self.work), "count": 0}
+        meta["count"] += 1
+        self.folder = self.work / "archive" / f"turn-{meta['count']:03d}"
+        self.adapter.submit(meta, self.folder, text)
         async with asyncio.timeout(15):
-            while not (event := await a.poll(sid, path)):
-                await asyncio.sleep(0.05)
-        return sid, event
+            return meta, await self.adapter.wait(meta, self.folder, lambda: None)
 
     async def test_followup_and_export(self):
-        sid, event = await self.send("first")
-        self.assertEqual(event.text, "answer: first")
+        first = '第一轮 "原文" {"id": 1}'
+        sid, event = await self.send(first)
+        self.assertEqual(event.text, "answer: " + first)
         _, event = await self.send("second", sid)
         self.assertEqual(event.text, "answer: second")
-        self.assertTrue(await self.adapter.stop(sid, self.work))
-        await self.adapter.export(sid, self.work, self.work / "archive")
+        await self.adapter.stop(sid, self.folder)
+        exported = await asyncio.to_thread(self.adapter.export, sid, self.folder.parent)
         record = json.loads((self.work / "archive/session.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(len(record["messages"]), 4)
-        self.assertEqual(record["session"]["id"], sid)
-
-    async def test_concurrent_questions_and_abort(self):
-        (sid, q), (other, q2) = await asyncio.gather(
-            self.send("please ask"), self.send("please ask")
-        )
-        self.assertEqual(q.kind, "question")
-        self.assertNotEqual(q.id, q2.id)
-        answers = [["小王"], ["P2"]]
-        with self.assertRaises(ValueError):
-            await self.adapter.respond(other, self.work, q, answers, "wrong")
-        self.assertTrue(await self.adapter.stop(other, self.work))
-        await self.adapter.respond(sid, self.work, q, answers, "reply")
-        with self.assertRaises(ValueError):
-            await self.adapter.respond(sid, self.work, q, answers, "duplicate")
-        async with asyncio.timeout(10):
-            while not (event := await self.adapter.poll(sid, self.work)):
-                await asyncio.sleep(0.05)
-        self.assertEqual(event.text, "Done")
+        self.assertEqual(record["session"]["id"], sid["native_id"])
+        self.assertTrue(sid["native_id"].startswith("ses_"))
+        self.assertEqual(exported.models, ("test/test-model",))
 
     async def test_permission_and_simulator_tools(self):
         sid, event = await self.send("ask permission")
         self.assertEqual(event.kind, "permission")
-        with self.assertRaises(ValueError):
-            await self.adapter.respond(sid, self.work, event, [["yes"]], "invalid")
-        self.assertTrue(await self.adapter.stop(sid, self.work))
-        sid, event = await self.send("user-only", role="user")
-        self.assertEqual(event.text, "answer: user-only")
-        self.assertFalse(self.requests[-1].get("tools"))
+        await self.adapter.stop(sid, self.folder)
+        self.work = self.work / "user"
+        self.work.mkdir()
+        config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+        config["agent"] = {"build": {"permission": {"bash": "allow", "skill": "allow"}}}
+        with patch.dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps(config)):
+            sid, event = await self.send("user-only", role="user")
+            self.assertEqual(event.text, "answer: user-only")
+            self.assertFalse(self.requests[-1].get("tools"))
+            _, event = await self.send("again", sid, role="user")
+            self.assertEqual(event.text, "answer: again")
+            self.assertFalse(self.requests[-1].get("tools"))
+        await self.adapter.stop(sid, self.folder)
 
     def run_job(self, tasks):
         result = subprocess.run(
@@ -235,14 +191,13 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
                 sys.executable,
                 str(SCRIPTS / "run.py"),
                 "start",
-                "--foreground",
                 "--workspace",
                 str(self.work),
                 "--tasks",
                 str(tasks),
             ],
             cwd=self.work,
-            timeout=60,
+            timeout=120,
             capture_output=True,
             check=False,
             encoding="utf-8",
@@ -257,8 +212,8 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(score.get("verdict"), "pass", score)
         manifest = json.loads((job / "manifest.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(manifest["runtime_version"], self.adapter.runtime_version)
-        self.assertEqual(manifest["model_config"]["model"], "test/test-model")
-        summary = json.loads((job / "reports/summary.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(manifest["model"], "test/test-model")
+        summary = score["metrics"]
         self.assertEqual(
             summary["actual_models"],
             {role: ["test/test-model"] for role in ("target", "user", "judge")},
@@ -268,12 +223,32 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ticket["priority"], "P2")
         conversation = json.loads((trial / "target/conversation.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(conversation["reply_count"], 1)
-        self.assertEqual(conversation["messages"][2]["answers"], [["小王"], ["P2"]])
-        skill = trial / "judge/.opencode/skills/evaluate-local-ticket"
+        self.assertEqual(conversation["messages"][2]["text"], "小王，P2。")
+        response = json.loads((trial / "target/response.json").read_text(encoding="utf-8"))
+        archive = json.loads((trial / "target/session/session.json").read_text(encoding="utf-8"))
+        self.assertEqual(response["session_id"], archive["session"]["id"])
+        skill = trial / "work/judge/.opencode/skills/evaluate-local-ticket"
         self.assertTrue((skill / "SKILL.md").is_file())
+        self.assertFalse((trial / "work/judge/output/reward.json").exists())
+        judge = json.loads((trial / "judge/session/session.json").read_bytes())
+        calls = [p["tool"] for m in judge["messages"] for p in m["parts"] if p["type"] == "tool"]
+        self.assertEqual(calls, ["skill"])
+
+    def test_cli_hybrid_partial_score_from_reply(self):
+        tasks = self.work / "hybrid"
+        shutil.copytree(ROOT / "examples/hybrid", tasks)
+        instruction = tasks / "tasks/notice-001/instruction.md"
+        instruction.write_text("时间写反。" + instruction.read_text(encoding="utf-8"), encoding="utf-8")
+        job = self.run_job(tasks)
+        trial = job / "trials/notice-001/trial-001"
+        score = json.loads((trial / "result.json").read_bytes())
+        self.assertEqual((score["verdict"], score["reward"]), ("fail", 0.75))
+        self.assertEqual(json.loads((job / "status.json").read_bytes())["result_counts"], {"fail": 1})
+        self.assertIn("写反", score["reason"])
+        self.assertEqual([p.name for p in (trial / "work/judge/output").iterdir()], ["notice-checks.json"])
 
     def test_cli_parallel_and_script_integrity(self):
-        """Alternate two local eval Skills and exercise both forms of user reply."""
+        """Alternate two local eval Skills and check independent CLI sessions."""
         tasks = self.work / "tasks"
         count = 10 if os.environ.get("TL_LARGE_TESTS") == "1" else 4
         for i in range(count):
@@ -281,7 +256,7 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
             task = tasks / f"case-{i}"
             shutil.copytree(ROOT / "examples" / case, task)
             instruction = task / "instruction.md"
-            prefix = "错误答案" if i == 0 else "普通追问" if i % 4 == 1 else ""
+            prefix = "错误答案" if i == 0 else ""
             instruction.write_text(prefix + instruction.read_text(encoding="utf-8-sig"), encoding="utf-8")
         job = self.run_job(tasks)
         ids = set()
@@ -296,11 +271,11 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
                 user = json.loads((trial / "user/session/session.json").read_text(encoding="utf-8-sig"))
                 ids.add(user["session"]["id"])
                 turns = json.loads((trial / "target/conversation.json").read_text(encoding="utf-8-sig"))["messages"]
-                self.assertEqual(turns[2]["kind"], "text" if i % 4 == 1 else "answer")
+                self.assertEqual(turns[2]["kind"], "text")
                 self.assertEqual(turns[3]["text"], "登记完成。")
                 self.assertEqual(
                     len([m for m in target["messages"] if m["info"]["role"] == "user"]),
-                    2 if i % 4 == 1 else 1,
+                    2,
                 )
                 continue
 
@@ -308,7 +283,7 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([p["tool"] for p in calls], ["skill", "bash"])
             self.assertEqual(calls[1]["state"]["status"], "completed")
             self.assertEqual(calls[1]["state"]["metadata"]["exit"], 0)
-            # Run the original fixture independently and compare both output files byte-for-byte.
+            # Run the original fixture independently and compare the score byte-for-byte.
             expected = self.work / f"expected-{i}"
             expected.mkdir()
             ctx = expected / "eval-context.json"
@@ -323,8 +298,8 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
             )
             script = ROOT / "examples/single/tasks/total-001/tests/eval-skill/scripts/check.py"
             subprocess.run([sys.executable, script, ctx], check=True, timeout=10)
-            for name in ("reward.json", "reward-details.json"):
-                self.assertEqual(
-                    (trial / "verifier" / name).read_bytes(), (expected / name).read_bytes()
-                )
+            self.assertEqual(
+                (trial / "work/judge/output/reward.json").read_bytes(),
+                (expected / "reward.json").read_bytes(),
+            )
         self.assertEqual(len(ids), count * 2 + count // 2)

@@ -7,21 +7,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from cli_environment import temporary_project
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/tianluo-eval-run/scripts"))
-from runtime.adapters import registry
-from runtime.adapters.base import AdapterSpec, Event
-from runtime.adapters.opencode.adapter import OpenCodeAdapter
-from runtime.core.evaluator import validate
-from runtime.core.trial import Trial
-
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+from runtime.core.evaluator import parse_reply, validate
+from runtime.core.store import read
 
 
 def result(job, task="total-001", index=1):
@@ -35,7 +27,7 @@ class Runtime(unittest.TestCase):
         self.cli = self.run / "scripts/run.py"
         self.tasks = self.root / "dataset"
         self.env = dict(os.environ)
-        for name in ("TL_OPENCODE_URL", "OPENCODE", "OPENCODE_PID", "TL_CLAUDE_CODE_BIN", "CLAUDECODE",
+        for name in ("TL_OPENCODE_BIN", "OPENCODE", "TL_CLAUDE_CODE_BIN", "CLAUDECODE",
                      "CLAUDE_CODE_SESSION_ID", "FIX_ID", "FIX_CASE"):
             self.env.pop(name, None)
         shutil.copytree(ROOT / "examples/single", self.tasks)
@@ -43,9 +35,8 @@ class Runtime(unittest.TestCase):
         shutil.copytree(
             ROOT / "skills/tianluo-eval-analysis", self.run.parent / "tianluo-eval-analysis"
         )
-        fixture = self.cli.parent / "runtime/adapters/fixture"
-        fixture.mkdir()
-        shutil.copy2(ROOT / "tests/fixture_adapter.py", fixture / "adapter.py")
+        fixture = self.cli.parent / "runtime/adapters/opencode.py"
+        shutil.copy2(ROOT / "tests/fixture_adapter.py", fixture)
         self.asset = self.tasks / "tasks/total-001"
 
     def call(self, *args, expect=0):
@@ -61,11 +52,18 @@ class Runtime(unittest.TestCase):
         self.assertEqual(proc.returncode, expect, proc.stderr + proc.stdout)
         return json.loads(proc.stdout if proc.stdout else proc.stderr)
 
-    def start(self, *args, tasks=None, case="", background=False, expect=0):
+    def start(self, *args, tasks=None, case="", expect=0):
         self.env["FIX_CASE"] = case
-        params = [] if background else ["--foreground"]
-        data = self.call("start", "--tasks", tasks or self.tasks, *args, *params, expect=expect)
+        data = self.call("start", "--tasks", tasks or self.tasks, *args, expect=expect)
         return Path(data["job_dir"])
+
+    def analyze(self, job):
+        self.assertFalse((job / "reports").exists())
+        cli = self.run.parent / "tianluo-eval-analysis/scripts/analyze.py"
+        proc = subprocess.run(
+            [sys.executable, cli, "--job", job, "--report"], check=True, capture_output=True, timeout=10
+        )
+        return read(Path(json.loads(proc.stdout)["summary"]))
 
     def events(self):
         return [json.loads(l) for l in (self.root / "events").read_text(encoding="utf-8-sig").splitlines()]
@@ -79,6 +77,38 @@ class Runtime(unittest.TestCase):
             time.sleep(0.05)
         self.fail(str(status))
 
+    def test_single_markdown_task_does_not_run_or_copy_siblings(self):
+        (self.asset / "task.toml").unlink()
+        other = shutil.copytree(self.asset, self.asset.parent / "other")
+        job = self.start(tasks=self.asset)
+        self.assertEqual(read(job / "status.json")["planned"], 1)
+        self.assertEqual(result(job)["verdict"], "pass")
+        self.assertFalse((job / "snapshot/tasks/other").exists())
+        self.assertFalse((job / "trials/other").exists())
+        self.assertEqual([e["role"] for e in self.events() if e["kind"] == "open"], ["target", "judge"])
+        # Selecting from a previous snapshot also keeps the original task scope.
+        batch = self.start()
+        selected = self.start(tasks=batch / "snapshot/tasks" / other.name)
+        self.assertEqual(result(selected, other.name)["verdict"], "pass")
+        self.assertEqual(read(selected / "status.json")["planned"], 1)
+
+    def test_finished_job_and_analysis_do_not_reconnect_to_host(self):
+        job = self.start()
+        self.env["FIX_ID"] = "different"
+        events = self.events()
+        self.assertEqual(self.call("resume", "--job", job)["state"], "FINISHED")
+        self.assertEqual(self.analyze(job)["passed"], 1)
+        self.assertEqual(self.events(), events)
+
+    def test_rejudge_rejects_mismatched_evidence_before_calling_judge(self):
+        parent = self.start()
+        response = parent / "trials/total-001/trial-001/target/response.json"
+        response.write_text(json.dumps(read(response) | {"session_id": "unrelated"}), encoding="utf-8")
+        events = self.events()
+        job = Path(self.call("rejudge", "--job", parent)["job_dir"])
+        self.assertEqual(result(job)["outcome"], "INSUFFICIENT_EVIDENCE")
+        self.assertEqual(self.events(), events)
+
     def test_concurrency_and_completion_barrier(self):
         large = os.environ.get("TL_LARGE_TESTS") == "1"
         count, targets, judges = (100, 10, 5) if large else (3, 2, 1)
@@ -87,8 +117,8 @@ class Runtime(unittest.TestCase):
         job = self.start("--target-concurrency", targets, "--judge-concurrency", judges)
         status = read(job / "status.json")
         self.assertEqual(status["terminal"], count)
-        self.assertEqual(status["report_state"], "generated")
-        self.assertEqual(read(job / "reports/summary.json")["passed"], count)
+        self.assertEqual(status["result_counts"], {"pass": count})
+        self.assertEqual(self.analyze(job)["passed"], count)
         active, roles, peak = {"target": 0, "judge": 0}, {}, {"target": 0, "judge": 0}
         for event in self.events():
             sid = event["sid"]
@@ -104,45 +134,66 @@ class Runtime(unittest.TestCase):
         self.assertTrue(1 < peak["target"] <= targets)
         self.assertTrue(1 <= peak["judge"] <= judges)
 
-    def test_dialogue_limit_duplicate_and_leakage(self):
+    def test_dialogue_limit_and_leakage(self):
         dataset = ROOT / "examples/ticket"
-        for case, replies in (("dup", 1), ("limit", 5)):
+        for case, replies in (("", 1), ("limit", 5)):
             job = self.start(tasks=dataset, case=case)
             trial = job / "trials/ticket-001/trial-001"
             conversation = read(trial / "target/conversation.json")
             self.assertEqual(conversation["reply_count"], replies)
             self.assertEqual(len(conversation["messages"]), 2 + 2 * replies)
             self.assertEqual(conversation["messages"][-1]["role"], "target")
-            self.assertFalse((trial / "work/user.md").exists())
-            self.assertEqual(result(job, "ticket-001")["outcome"], "COMPLETED")
+            self.assertEqual(conversation["messages"][2]["text"], "小王")
+            self.assertFalse((trial / "work/target/user.md").exists())
+            self.assertFalse((trial / "work/judge/output/reward.json").exists())
+            score = result(job, "ticket-001")
+            self.assertEqual(score["outcome"], "COMPLETED")
+            self.assertEqual((score["reward"], score["reason"]), (0.75, "已确认小王"))
         events = self.events()
         self.assertEqual(sum(e["kind"] == "open" for e in events), 6)
         first = next(e for e in events if e["kind"] == "submit")
         self.assertEqual(first["prompt"], (dataset / "tasks/ticket-001/instruction.md").read_text(encoding="utf-8-sig"))
 
+    def test_judge_reply_requires_evidence_and_verified_skill(self):
+        for case in ("unloaded", "bad", "missing"):
+            job = self.start(tasks=ROOT / "examples/ticket", case=case)
+            score = result(job, "ticket-001")
+            self.assertEqual(score["outcome"], "EVALUATION_ERROR")
+            self.assertIsNone(score["reward"])
+        parent = self.start(tasks=ROOT / "examples/ticket")
+        self.env["FIX_CASE"] = "missing"
+        rejudged = Path(self.call("rejudge", "--job", parent)["job_dir"])
+        score = result(rejudged, "ticket-001")
+        self.assertEqual(score["outcome"], "INSUFFICIENT_EVIDENCE")
+        self.assertEqual(read(rejudged / "status.json")["result_counts"], {"INSUFFICIENT_EVIDENCE": 1})
+        self.assertEqual(score["reason"], "不能核实")
+        self.assertIsNone(score["reward"])
+
     def test_partial_rejudge_and_immutability(self):
         parent = self.start("--repeat", "3")
         (parent / "trials/total-001/trial-001/target/response.json").unlink()
-        before = (parent / "reports/summary.json").read_bytes()
+        self.analyze(parent)
+        (summary_path,) = parent.glob("reports/*/summary.json")
+        before = summary_path.read_bytes()
         (self.asset / "instruction.md").write_text("新题不能覆盖原指令", encoding="utf-8")
         count = len(self.events())
         job = Path(
-            self.call("rejudge", "--job", parent, "--tasks", self.tasks, "--foreground")["job_dir"]
+            self.call("rejudge", "--job", parent, "--tasks", self.tasks)["job_dir"]
         )
         opened = [e["role"] for e in self.events()[count:] if e["kind"] == "open"]
         self.assertEqual(opened, ["judge"] * 2)
-        summary = read(job / "reports/summary.json")
+        summary = self.analyze(job)
         self.assertEqual(summary["rejudge"]["coverage"], 2 / 3)
         self.assertEqual(summary["actual_models"], {"judge": ["fixture/observed"]})
         self.assertIsNone(result(job)["reward"])
-        self.assertEqual((parent / "reports/summary.json").read_bytes(), before)
-        path = job / "trials/total-001/trial-003/judge/input/instruction.md"
+        self.assertEqual(summary_path.read_bytes(), before)
+        path = job / "trials/total-001/trial-003/work/judge/input/instruction.md"
         self.assertNotIn("新题", path.read_text(encoding="utf-8-sig"))
 
-    def test_added_adapter_and_cross_runtime_privacy(self):
-        # This Run copy includes a third adapter. Neither built-in driver is active.
+    def test_cli_privacy_and_snapshot(self):
         secret_names = (
-            "FIX_SECRET",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CLAUDE_CODE_MESSAGING_SOCKET",
             "OPENCODE_SERVER_PASSWORD",
             "OPENCODE_CONFIG_CONTENT",
             "ANTHROPIC_API_KEY",
@@ -154,7 +205,7 @@ class Runtime(unittest.TestCase):
         scripts.mkdir()
         with (self.asset / "task.toml").open("a", encoding="utf-8") as config:
             config.write(
-                '\n[tianluo.environment]\nprepare = "environment/prepare.py"\n'
+                '\nprepare = "environment/prepare.py"\n'
                 'cleanup = "environment/cleanup.py"\n'
             )
         check = (
@@ -163,7 +214,7 @@ class Runtime(unittest.TestCase):
             "assert os.environ['TL_TASK_ID'] == 'total-001'\n"
         )
         (scripts / "prepare.py").write_text(
-            check + "for d in ('.git', '.fixture', '.claude', '.opencode'):\n"
+            check + "for d in ('.git', '.claude', '.opencode'):\n"
             "    os.makedirs('nested/' + d)\n", encoding="utf-8"
         )
         (scripts / "cleanup.py").write_text(check, encoding="utf-8")
@@ -179,25 +230,24 @@ class Runtime(unittest.TestCase):
         self.assertEqual(result(job)["cleanup_status"], "succeeded")
         self.assertEqual(result(job)["verdict"], "pass")
         trial = job / "trials/total-001/trial-001"
-        self.assertEqual(read(trial / "target/instruction.json")["text"], instruction)
-        self.assertEqual((trial / "judge/input/instruction.md").read_bytes(), instruction.encode())
+        self.assertEqual((trial / "target/instruction.md").read_bytes(), instruction.encode())
+        self.assertEqual((trial / "work/judge/input/instruction.md").read_bytes(), instruction.encode())
         snapshot = job / "snapshot/tasks/total-001/tests/eval-skill/SKILL.md"
         self.assertEqual(snapshot.read_bytes(), entry.read_bytes())
-        staged = trial / "judge/skills/grade-sum/SKILL.md"
+        staged = trial / "work/judge/.opencode/skills/grade-sum/SKILL.md"
         self.assertEqual(staged.read_bytes(), canonical.encode())
         self.assertEqual(result(job)["evidence_path"], "trials/total-001/trial-001/target/evidence.json")
         self.assertEqual(list((trial / "target/artifacts/nested").iterdir()), [])
         self.assertTrue((trial / "target/artifacts/answer.txt").is_file())
         manifest = read(job / "manifest.json")
-        self.assertEqual(manifest["runtime_type"], "fixture")
+        self.assertEqual(manifest["runtime_type"], "opencode")
         self.assertEqual(manifest["runtime_version"], "3.2.1")
-        self.assertEqual(manifest["adapter_version"], "1")
-        self.assertEqual(manifest["model_config"]["model"], "fixture/configured")
-        metrics = read(trial / "metrics.json")
+        self.assertEqual(manifest["model"], "fixture/configured")
+        metrics = result(job)["metrics"]
         self.assertEqual(metrics["token_usage"]["target"], {"input": 12, "output": 7})
         models = {"target": ["fixture/observed"], "judge": ["fixture/observed"]}
         self.assertEqual(metrics["actual_models"], models)
-        self.assertEqual(read(job / "reports/summary.json")["actual_models"], models)
+        self.assertEqual(self.analyze(job)["actual_models"], models)
 
     def test_environment_and_bad_evaluations(self):
         scripts = self.asset / "environment"
@@ -207,12 +257,20 @@ class Runtime(unittest.TestCase):
         job = self.start()
         self.assertEqual(result(job)["outcome"], "PREPARE_ERROR")
         self.assertEqual(result(job)["cleanup_status"], "failed")
+        self.assertEqual(read(job / "status.json")["result_counts"], {"PREPARE_ERROR": 1})
+        self.assertEqual(read(job / "status.json")["cleanup_failures"], 1)
         self.assertFalse((self.root / "events").exists())
-        (scripts / "prepare.py").write_text("print('prepared')", encoding="utf-8")
+        # A file from prepare must never be mistaken for an already completed cleanup.
+        (scripts / "prepare.py").write_text(
+            'import os, pathlib\n'
+            """(pathlib.Path(os.environ["TL_OUTPUT_DIR"]) / "cleanup.json").write_text('{"exit_code": 0}')""",
+            encoding="utf-8",
+        )
         job = self.start()
         self.assertEqual(result(job)["cleanup_status"], "failed")
         self.assertEqual(result(job)["reward"], 0.75)
-        for case in ("unloaded", "bad", "missing"):
+        self.assertEqual(read(job / "status.json")["result_counts"], {"pass": 1})
+        for case in ("unloaded", "bad", "missing", "no_script_output"):
             row = result(self.start(case=case))
             self.assertEqual(row["outcome"], "EVALUATION_ERROR")
             self.assertIsNone(row["reward"])
@@ -225,13 +283,25 @@ class Runtime(unittest.TestCase):
         self.assertEqual(result(job)["outcome"], "TIMEOUT")
         self.assertFalse(any(e.get("role") == "judge" for e in self.events()))
 
-    def test_detached_cancel_no_replay(self):
-        job = self.start("--repeat", "4", "--target-concurrency", "1", background=True, case="wait")
-        self.wait(job, lambda s: (self.root / "events").exists())
-        self.assertNotEqual(self.call("status", "--job", job)["worker_pid"], os.getpid())
-        self.call("resume", "--job", job, expect=2)
-        self.call("cancel", "--job", job)
-        self.wait(job, lambda s: s["state"] == "CANCELLED" and s["report_state"] != "pending")
+    def test_host_managed_cancel_no_replay(self):
+        cmd = [sys.executable, self.cli, "start", "--tasks", self.tasks,
+               "--repeat", "4", "--target-concurrency", "1"]
+        with subprocess.Popen(cmd, cwd=self.root, stderr=subprocess.PIPE, stdout=subprocess.PIPE,
+                              encoding="utf-8", env=dict(self.env, FIX_CASE="wait")) as proc:
+            try:
+                line = proc.stderr.readline().strip()
+                self.assertTrue(line.startswith("job_dir="), line)
+                job = Path(line.removeprefix("job_dir="))
+                self.wait(job, lambda s: (self.root / "events").exists())
+                self.assertEqual(self.call("status", "--job", job)["state"], "RUNNING")
+                self.call("resume", "--job", job, expect=2)
+                self.call("cancel", "--job", job)
+                stdout, stderr = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 0, stderr)
+                self.assertEqual(json.loads(stdout)["state"], "CANCELLED")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
         self.assertEqual([result(job, index=i)["outcome"] for i in range(1, 5)], ["CANCELLED"] * 4)
         self.assertEqual(sum(e["kind"] == "submit" for e in self.events()), 1)
 
@@ -239,95 +309,69 @@ class Runtime(unittest.TestCase):
         job = self.start(case="blocked", expect=1)
         self.assertEqual(result(job)["cleanup_status"], "blocked")
         self.env["FIX_ID"] = "changed"
-        self.call("resume", "--job", job, "--foreground", expect=2)
+        self.call("resume", "--job", job, expect=2)
         self.env.pop("FIX_ID")
         self.env["FIX_CASE"] = ""
-        self.call("resume", "--job", job, "--foreground")
+        self.call("resume", "--job", job)
         self.assertEqual(result(job)["outcome"], "COMPLETED")
         count = len(self.events())
         self.call("resume", "--job", job)
         self.assertEqual(len(self.events()), count)
         self.assertEqual(sum(e["kind"] == "open" for e in self.events()), 2)
 
+    def test_resume_after_judge_reply_does_not_ask_again(self):
+        job = self.start(tasks=ROOT / "examples/ticket", case="blocked_judge", expect=1)
+        self.assertEqual(result(job, "ticket-001")["phase"], "PERSISTING")
+        self.assertEqual(read(job / "status.json")["result_counts"], {})
+        self.env["FIX_CASE"] = "bad"
+        resumed = self.call("resume", "--job", job)
+        self.assertEqual(resumed["result_counts"], {"pass": 1})
+        self.assertEqual(result(job, "ticket-001")["reason"], "已确认小王")
+        self.assertEqual(sum(e["kind"] == "submit" and e["role"] == "judge" for e in self.events()), 1)
+
     def test_standalone_without_analysis(self):
         shutil.rmtree(self.run.parent / "tianluo-eval-analysis")
         job = self.start()
-        self.assertEqual(read(job / "status.json")["report_state"], "unavailable")
+        self.assertEqual(read(job / "status.json")["state"], "FINISHED")
         self.assertEqual(result(job)["verdict"], "pass")
         self.assertFalse((job / "reports").exists())
 
 
-class Contracts(unittest.IsolatedAsyncioTestCase):
-    def test_registry_checks_contract_before_detection(self):
-        async def invalid_poll(self):
-            pass
+    def test_run_never_discovers_or_imports_extra_adapters(self):
+        plugin = self.cli.parent / "runtime/adapters/extra"
+        plugin.mkdir()
+        (plugin / "adapter.py").write_text('raise RuntimeError("unexpected import")', encoding="ascii")
+        job = self.start()
+        self.assertEqual(result(job)["verdict"], "pass")
+        self.assertFalse((job / "config.json").exists())
+        self.assertFalse((job / "trials/total-001/trial-001/metrics.json").exists())
 
-        for overrides, error in (
-            ({"type": ""}, "type"),
-            ({"version": None}, "version"),
-            ({"spec": None}, "AdapterSpec"),
-            ({"skill_directory": None}, "skill_directory"),
-            ({"find_session": None}, "find_session"),
-            ({"restore_submission": None}, "restore_submission"),
-            ({"poll": lambda *args: None}, "同步/异步"),
-            ({"poll": invalid_poll}, "参数"),
-            ({"respond": None}, "respond"),
-            ({}, "重复"),
-        ):
-            with self.subTest(error=error), patch.object(registry, "import_module") as module:
-                module.return_value.ADAPTER = type("BadAdapter", (OpenCodeAdapter,), overrides)
-                with self.assertRaisesRegex(ValueError, error):
-                    registry.discover()
 
-    async def test_connection_hints_come_from_adapters(self):
-        class Driver:
-            spec = AdapterSpec(hint="Set MY_RUNTIME")
+class Contracts(unittest.TestCase):
+    def test_judge_single_reply(self):
+        score = validate(parse_reply("fail 0.99 第 2 轮缺少确认"), "full")
+        self.assertEqual((score["verdict"], score["reward"], score["reason"]), ("fail", 0.99, "第 2 轮缺少确认"))
+        self.assertEqual(parse_reply("insufficient 对话丢失"), {"insufficient": "对话丢失"})
+        for raw in ("", "pass 1", "insufficient", "pass NaN x", "pass 1.1 x", "pass 1 x\nfail 0 y",
+                    "pass 1 x\n补充", "fail -1 x", "说明 pass 1 x", "pass 1e999 x"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                validate(parse_reply(raw), "full")
 
-            @classmethod
-            def detect(cls, workspace):
-                return False
-
-        with (
-            patch.object(registry, "discover", return_value={"demo": Driver}),
-            self.assertRaisesRegex(ValueError, "MY_RUNTIME") as error,
-        ):
-            await registry.bind(Path.cwd())
-        self.assertNotIn("TL_OPENCODE_URL", str(error.exception))
-
-    async def test_undeclared_native_question_is_rejected_before_sending(self):
-        trial = object.__new__(Trial)
-        trial.state = {"sent": {}}
-        trial.adapter = type("Driver", (), {"spec": AdapterSpec(hint="text only")})()
-        with self.assertRaisesRegex(ValueError, "不支持原生问答"):
-            await trial.send("target", [["yes"]], Event("question", "q1"))
-        self.assertNotIn("operation", trial.state)
-
-    async def test_detect_none_or_ambiguous(self):
-        class Driver:
-            type = "demo"
-
-            @classmethod
-            def detect(cls, workspace):
-                return True
-
-        for matches in ({}, {"one": Driver, "two": Driver}):
-            with (
-                patch.object(registry, "discover", return_value=matches),
-                self.assertRaises(ValueError),
-            ):
-                await registry.bind(Path.cwd())
-
-    async def test_strict_scores(self):
-        with tempfile.TemporaryDirectory() as path:
-            output = Path(path)
-            (output / "reward.json").write_text('{"reward":0,"verdict":"fail"}', encoding="utf-8")
-            (output / "reward-details.json").write_text('{"reason":"missing artifact"}', encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, r"reward-details\.json.*verdict"):
-                validate(output, "full")
-            (output / "reward-details.json").write_text('{"verdict":"fail","reason":"x"}', encoding="utf-8")
-            for raw in ["null", "false", "5", "NaN", "1e999", "-1", '"0.8"', '1,"reward":0.2']:
-                (output / "reward.json").write_text('{"reward":' + raw + "}", encoding="utf-8")
-                with self.assertRaises(ValueError):
-                    validate(output, "full")
-            (output / "reward.json").write_text('{"reward":0.99}', encoding="utf-8")
-            self.assertEqual(validate(output, "full")["verdict"], "fail")
+    def test_strict_scores(self):
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = output / "reward.json"
+        for raw in ["null", "false", "5", "NaN", "1e999", "-1", '"0.8"', '1,"reward":0.2']:
+            path.write_text('{"verdict":"fail","reason":"x","reward":' + raw + "}", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                validate(read(path), "full")
+        for value in ({"reward": 0, "reason": "x"}, {"reward": 0, "verdict": "fail"},
+                      {"insufficient": "x", "reward": 0}, {"insufficient": ""}):
+            path.write_text(json.dumps(value), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                validate(read(path), "rejudge")
+        path.write_text('{"reward":0.99,"verdict":"fail","reason":"x"}', encoding="utf-8")
+        self.assertEqual(validate(read(path), "full")["verdict"], "fail")
+        path.write_text('{"insufficient":"lost"}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            validate(read(path), "full")
+        self.assertEqual(validate(read(path), "rejudge")["outcome"], "INSUFFICIENT_EVIDENCE")

@@ -43,12 +43,10 @@ def extract(context):
 def main(context_path):
     context = json.loads(context_path.read_bytes())
     result = extract(context)
-    if "insufficient" in result:
-        print(json.dumps({**result, "mode": context["mode"]}, ensure_ascii=False))
-        return
     report = json.dumps(result, ensure_ascii=False)
-    output = Path(context["output_dir"]) / "notice-checks.json"
-    output.write_text(report + "\n", encoding="utf-8", newline="\n")
+    if "insufficient" not in result:
+        output = Path(context["output_dir"]) / "notice-checks.json"
+        output.write_text(report + "\n", encoding="utf-8", newline="\n")
     print(report)
 
 

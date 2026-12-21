@@ -9,7 +9,7 @@ from contextlib import contextmanager
 
 @contextmanager
 def temporary_project():
-    """Windows can hold worker.log and the current directory briefly after final status."""
+    """Windows can briefly hold files after a CLI exits."""
     temp = tempfile.TemporaryDirectory()
     try:
         yield temp.name

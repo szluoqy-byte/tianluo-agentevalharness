@@ -16,15 +16,9 @@ body {
   overflow-wrap: anywhere;
 }
 main { max-width: 1240px; margin: auto; padding: 48px 5% 80px }
-header { border-top: 4px solid var(--accent); padding-top: 18px }
-small { font-size: 13px; font-weight: 650; color: var(--accent); letter-spacing: .06em }
-h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.25; margin: 12px 0 18px }
+h1 { color: var(--accent); font-size: clamp(28px, 4vw, 40px); line-height: 1.25; margin: 12px 0 18px }
 h2 { margin: 42px 0 15px; padding-top: 15px; border-top: 1px solid #99b5ab; font-size: 22px }
-h3 { font-size: 18px; margin: 28px 0 12px }
 p { margin: 8px 0; color: var(--muted) }
-.kpis { display: flex; flex-wrap: wrap; margin: 24px 0; background: #e7f3ee }
-.kpis div { flex: 1 0 145px; padding: 16px 22px }
-strong { display: block; font-size: clamp(19px, 2.8vw, 29px); font-weight: 620 }
 .scroll { overflow-x: auto; margin: 12px 0 18px }
 table { width: 100%; font-size: 14px; text-align: left; border-collapse: collapse }
 th, td { padding: 10px 13px; border-bottom: 1px solid var(--rule); vertical-align: top }
@@ -39,20 +33,12 @@ a { text-underline-offset: 3px }
 @media (max-width: 640px) {
   main { padding: 22px 4% 40px }
   th, td { padding: 8px }
-  .kpis div { flex: 1 0 50%; padding: 12px }
-  .kpis:has(div:nth-child(3):last-child) div {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-basis: 100%;
-    padding: 8px 12px;
-  }
 }
 @media print {
   main { padding: 0 }
   .scroll { overflow: visible }
   table { font-size: 9pt; table-layout: fixed }
   th, td { padding: 4px; white-space: normal; min-width: 0 !important }
-  tr, .kpis { break-inside: avoid }
-  h2, h3 { break-after: avoid }
+  tr { break-inside: avoid }
+  h2 { break-after: avoid }
 }

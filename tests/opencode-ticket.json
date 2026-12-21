@@ -8,7 +8,6 @@
     "glob": "allow",
     "list": "allow",
     "skill": "allow",
-    "question": "allow",
     "external_directory": "deny",
     "bash": "deny"
   }

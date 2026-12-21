@@ -9,11 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/tianluo-eval-run/scripts"))
 from runtime import processes
-from runtime.adapters import base
+from runtime.adapters import cli
 from runtime.core import environment, store
 
 
@@ -23,10 +23,8 @@ class PortableRun(unittest.TestCase):
         self.root.mkdir()
 
     def test_single_writer_and_release(self):
-        with store.writer(self.root):
-            with self.assertRaisesRegex(RuntimeError, "已有 worker"):
-                with store.writer(self.root):
-                    self.fail("duplicate writer")
+        with store.writer(self.root), self.assertRaisesRegex(RuntimeError, "已有进程"), store.writer(self.root):
+            self.fail("duplicate writer")
         with store.writer(self.root):
             store.write(self.root / "status.json", {"state": "检查通过"})
 
@@ -47,16 +45,23 @@ class PortableRun(unittest.TestCase):
             with patch.object(store.time, "sleep"), self.assertRaises(PermissionError):
                 store.replace(source, path)
 
+    def test_cli_does_not_pick_up_a_project_executable(self):
+        with patch.object(shutil, "which", return_value="./opencode.exe") as lookup:
+            for command in ("opencode", "./opencode"):
+                with self.assertRaisesRegex(ValueError, "TL_OPENCODE_BIN"):
+                    cli.cli_path(command, "TL_OPENCODE_BIN")
+            lookup.assert_called_once_with("opencode")
+
     def test_windows_host_paths(self):
         with (
-            patch.object(base, "os", SimpleNamespace(name="nt")),
-            patch.object(base, "Path", PureWindowsPath),
+            patch.object(cli, "os", SimpleNamespace(name="nt")),
+            patch.object(cli, "Path", PureWindowsPath),
         ):
             for directory in ("/c/目录 A/cli", "/cygdrive/c/目录 A/cli", "C:/目录 A/cli"):
-                self.assertEqual(base.host_path(directory), PureWindowsPath(r"C:\目录 A\cli"))
+                self.assertEqual(cli.host_path(directory), PureWindowsPath(r"C:\目录 A\cli"))
             unc = r"\\storage\shared\任务"
-            self.assertEqual(base.host_path(unc), PureWindowsPath(unc))
-            self.assertFalse(base.host_path("relative/cli").is_absolute())
+            self.assertEqual(cli.host_path(unc), PureWindowsPath(unc))
+            self.assertFalse(cli.host_path("relative/cli").is_absolute())
 
     def test_powershell_arguments_and_legacy_encoding(self):
         script = self.root / "准备 & 检查.ps1"
@@ -73,17 +78,21 @@ class PortableRun(unittest.TestCase):
                 environment.script_command(script)
             script.write_bytes(command.encode("utf-8-sig"))
             self.assertEqual(environment.script_command(script)[0], "powershell.exe")
-        with patch.object(environment.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(ValueError, "PowerShell"):
-                environment.script_command(script)
+        with (
+            patch.object(environment.shutil, "which", return_value=None),
+            self.assertRaisesRegex(ValueError, "PowerShell"),
+        ):
+            environment.script_command(script)
 
     def test_bash_and_python_argument_boundaries(self):
         script = self.root / "run & test.sh"
         with patch.object(environment, "_bash", return_value="git bash.exe"):
             self.assertEqual(environment.script_command(script), ["git bash.exe", script.as_posix()])
-        with patch.object(environment, "_bash", return_value=None):
-            with self.assertRaisesRegex(ValueError, "Bash"):
-                environment.script_command(script)
+        with (
+            patch.object(environment, "_bash", return_value=None),
+            self.assertRaisesRegex(ValueError, "Bash"),
+        ):
+            environment.script_command(script)
         source = script.with_suffix(".py")
         self.assertEqual(environment.script_command(source), [sys.executable, "-X", "utf8", str(source)])
 
@@ -107,7 +116,7 @@ class PortableRun(unittest.TestCase):
         )
         work = self.root / "work"
         trial = SimpleNamespace(
-            job=self.root, path=self.root, id="trial-001", state={},
+            job=self.root, path=self.root, id="trial-001", state={}, phase="PENDING", save=Mock(),
             task=SimpleNamespace(path=self.root, prepare=source, task_id="示例", environment_timeout=20),
             cwd=lambda role: work, checkpoint=Mock(), check_cancel=Mock(),
         )
@@ -115,27 +124,6 @@ class PortableRun(unittest.TestCase):
         self.assertEqual((work / "结果.txt").read_text(encoding="utf-8-sig").strip(), "中文")
         self.assertEqual(store.read(self.root / "environment/prepare.json")["exit_code"], 0)
         self.assertNotIn("environment", trial.state)
-
-    def test_restore_handle_flags_even_if_worker_launch_fails(self):
-        win = SimpleNamespace(name="nt", get_handle_inheritable=Mock(side_effect=[False, True]),
-                              set_handle_inheritable=Mock())
-        crt = SimpleNamespace(get_osfhandle=lambda fd: fd + 100)
-        with (
-            patch.object(processes, "os", win),
-            patch.dict(sys.modules, {"msvcrt": crt}),
-            patch.object(subprocess, "STARTUPINFO", SimpleNamespace, create=True),
-            patch.object(subprocess, "CREATE_NO_WINDOW", 8, create=True),
-            patch.object(subprocess, "CREATE_NEW_PROCESS_GROUP", 16, create=True),
-            self.assertRaisesRegex(OSError, "launch failed"),
-        ):
-            with processes.worker_options((5, 8)) as options:
-                self.assertNotIn("pass_fds", options)
-                self.assertEqual(options["creationflags"], 24)
-                self.assertEqual(options["startupinfo"].lpAttributeList, {"handle_list": [105, 108]})
-                raise OSError("launch failed")
-        self.assertEqual(win.set_handle_inheritable.call_args_list, [
-            call(105, True), call(108, True), call(105, False), call(108, True)
-        ])
 
     def test_taskkill_targets_only_child_tree_and_reports_failure(self):
         win = SimpleNamespace(name="nt", environ={"SystemRoot": str(self.root)})
