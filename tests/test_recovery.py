@@ -74,6 +74,32 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.ask.await_args_list[0].args, ("target", "小王"))
         self.assertNotIn("更正为", resumed.ask.await_args_list[1].args[1])
 
+    async def test_resume_private_format_followup_without_replaying_either_role(self):
+        self.task.user = "只回答追问。"
+        self.task.max_user_replies = 1
+        prompts = []
+
+        def submit(meta, folder, text):
+            folder.mkdir(parents=True)
+            (folder / "prompt.txt").write_text(text, encoding="utf-8")
+            prompts.append((meta["role"], meta["id"], text))
+
+        self.cli.submit.side_effect = submit
+        self.cli.wait.side_effect = [
+            Event("turn_end", "谁负责？"), Event("turn_end", "未确认的文字"), RecoveryRequired(),
+            Event("turn_end", "reply 小王"), Event("turn_end", "已登记。"),
+        ]
+        with self.assertRaises(RecoveryRequired):
+            await dialogue.converse(self.trial)
+        resumed = self.open_trial()
+        self.assertEqual(await dialogue.converse(resumed), "reply_limit")
+        self.assertEqual([role for role, *_ in prompts], ["target", "user", "user", "target"])
+        self.assertEqual(prompts[0][1], prompts[3][1])
+        self.assertEqual(prompts[1][1], prompts[2][1])
+        self.assertEqual(prompts[3][2], "小王")
+        self.assertNotIn("未确认", str(resumed.state["messages"]))
+        self.assertNotIn("user_reformat", resumed.state)
+
     async def test_shared_workspace_serializes_queued_judges_after_resume(self):
         config = {"runtime_type": "shared", "target_concurrency": 2, "judge_concurrency": 3}
         trials = []

@@ -44,4 +44,6 @@ description: 在当前宿主试跑天罗对话任务、批量实测并归档，�
 
 完整 Job 和重评都由独立 Judge 原生加载指定 Eval Skill，脚本也由 Judge 在宿主权限内调用。不要自行判分。
 
+试次异常时保留现场并报告原因。未经用户要求，不修改任务或 Skill，不新建 Job 重试。
+
 宿主等待或后台托管同一进程。返回 `job_dir` 和真实状态。批量概括 `terminal/planned`、`result_counts` 和 `cleanup_failures`。单条查 `trials/<任务名>/trial-001/result.json`。取消须核对终态。`FINISHED` 仅表示执行结束，`NO_CHANGES` 未建 Job。`RECOVERY_REQUIRED` 先核对 `blocked`、回执和原会话，保留现场。需要报告时把 Job 路径交给 `tianluo-eval-analysis`。

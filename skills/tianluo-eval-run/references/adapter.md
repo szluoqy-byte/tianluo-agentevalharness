@@ -34,7 +34,8 @@ CLI 可继承 [CLIAdapter](../scripts/runtime/adapters/cli/__init__.py)，实现
 
 - `connect(workspace)` 返回带 `runtime_version`、`configured_model` 和 `instance_id` 的实例。实例标识用于恢复校验，不能包含明文凭据。
 - `submit(meta, folder, text)` 提交一次并保存原文及回执。`confirm(meta, folder)` 核对会话和轮次，不能确认时抛出 `RecoveryRequired`，禁止重发。
-- 异步 `wait(meta, folder, check_cancel)` 响应取消，返回本轮终态 `Event`。异步 `stop(meta, folder)` 确认停止。禁止代批权限或把工具请求发给模拟用户。
+- 异步 `wait(meta, folder, check_cancel)` 响应取消，普通回复返回 `Event("turn_end", text)`。异步 `stop(meta, folder)` 确认停止。禁止代批或把工具请求、权限审批转交模拟用户。
+- 仅在 Target 的 `meta["can_reply"]` 为真且宿主已停在可续聊的公开提问时，可返回 `Event("question", text)`。核实本轮和原会话，只转述题面及可见选项。已超时或无法核实则报异常。
 - `skill_directory(workspace, name)` 返回评分规则的暂存位置。`verify_skill(meta, folder, name)` 核对本次会话指定 Skill 的调用和成功回执。有路径回执时匹配快照，只有可用名单时返回 `False`。`export(meta, dest)` 保存会话并返回 `SessionExport`。
 
 用 `python3.11 scripts/run.py adapters demo` 核对说明。在临时项目检查一次新建、续聊、权限拒绝、中断恢复和重评。适配器负责宿主交互，评分规则由任务的 Eval Skill 定义。

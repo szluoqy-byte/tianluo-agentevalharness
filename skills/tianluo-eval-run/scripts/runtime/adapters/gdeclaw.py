@@ -4,6 +4,8 @@
 GDECLAW_HOME 指向包含 workspaces/default 的主目录，默认按本机配置或 ~/.gdeclaw 查找。
 通过环境提供 TL_GDECLAW_TOKEN，或用能导入 gdeclaw 包的 Python 读取已登录的 OAuth 会话。
 各角色独立聊天，共享工作区。不要同时运行其他 Job 或日常会话。Target 的文件目录由提示指定，工具隔离须由服务端保证。
+追问走原会话的文字消息。遇到 ask_user_question 时，核实本轮弹框、中断回执及历史中的原问题后转为文字续聊。
+不能核实或已超时则报异常，不计分。若服务不实时写入 trajectory，建议在评测环境禁用该弹框工具。
 Run 拒收模拟用户调用工具后的答复，无法撤销操作。Judge 以唯一名称临时发布快照并更新 skill.json，核对调用及回执后清理。
 恢复时保留原服务、认证方式和工作区。按每轮 task.json 查任务标识，events.jsonl 查终态，模型与用量来自聊天历史。
 """
@@ -24,6 +26,8 @@ BASE = "TL_GDECLAW_URL"
 TOKEN = "TL_GDECLAW_TOKEN"
 _POLL_INTERVAL = 1.0
 _TERMINAL = {"finished", "failed", "error", "cancelled", "canceled", "stopped", "timeout"}
+_POPUP = "ask_user_question"
+_POPUP_ERROR = "无法核实 GDEClaw 的 ask_user_question 原问题和中断回执，请检查本轮轨迹与聊天历史"
 
 
 def _workspace_root():
@@ -73,13 +77,62 @@ def _extract_reply(result):
 
 
 def _calls(messages):
-    for message in messages:
-        if not isinstance(message, dict) or message.get("type") not in ("plugin_call", "plugin_call_output"):
+    # Console records plugin calls separately. Native messages can contain tool blocks.
+    for item in messages or []:
+        if not isinstance(item, dict):
             continue
-        for block in message.get("content") or []:
-            data = block.get("data") if isinstance(block, dict) else None
-            if isinstance(data, dict) and data.get("call_id"):
-                yield message["type"], data
+        kind = item.get("type")
+        if kind in ("plugin_call", "plugin_call_output"):
+            for block in item.get("content") or [None]:
+                data = block.get("data") if isinstance(block, dict) else None
+                yield kind, data if isinstance(data, dict) else item
+        elif kind in ("tool_call", "tool_result"):
+            yield kind, item
+        else:
+            for block in item.get("content") or []:
+                if isinstance(block, dict) and block.get("type") in ("tool_call", "tool_result"):
+                    yield block["type"], block
+
+
+def _question_text(args):
+    """Expose only the displayed question and options. Never pick a suggested/default value."""
+    if isinstance(args, str):
+        args = json.loads(args)
+    lines = []
+    for question in args.get("questions") or [args]:
+        title = question["title"]
+        options = [option["text"] for option in question.get("options") or []]
+        if not isinstance(title, str) or not title.strip() or any(not value for value in options):
+            raise ValueError(_POPUP_ERROR)
+        lines.append(title + (" " + " / ".join(options) if options else ""))
+    return "\n".join(lines)
+
+
+def _popup_state(path, meta):
+    """Read only the session's own top-level turn. A queued call or approval is not a question."""
+    sid = _session_id(meta)
+    turn, trace, call, state = 0, None, None, None
+    with path.open("rb") as stream:
+        for line in stream:
+            if not line.endswith(b"\n"):  # The service may still be writing this record.
+                break
+            if b"trace.started" not in line and b"ask_user_question" not in line:
+                continue
+            event = json.loads(line)
+            kind, data = event["type"], event.get("data") or {}
+            if kind == "trace.started" and event.get("session") == sid and event.get("agent") == "default":
+                turn += 1
+                trace = event["trace"]
+                call = state = None
+            if (turn != meta["count"] or not trace or event.get("trace") != trace
+                    or data.get("tool_name") != _POPUP or data.get("session_id") != sid
+                    or data.get("root_session_id") != sid or data.get("agent_id") != "default"):
+                continue
+            if kind == "tool.started":
+                call, state = _identifier(data["tool_call_id"]), "waiting"
+            elif kind in ("tool.completed", "tool.cancelled", "tool.error") and call == data.get("tool_call_id"):
+                state = "interrupted" if kind == "tool.cancelled" and data.get("state") == "interrupted" else "closed"
+    return call, state
 
 
 class GDEClawAdapter(Adapter):
@@ -195,7 +248,11 @@ class GDEClawAdapter(Adapter):
             content.append({"type": "text", "text": f"本次评估上下文为 {work / 'eval-context.json'}，Skill 目录为 {dest}。"})
         elif meta["role"] == "target" and meta["count"] == 1:
             # The console API has no per-chat process cwd. Keep the request itself verbatim.
-            content.append({"type": "text", "text": f"本次文件操作仅使用工作目录 {work}，相对路径以此为准。"})
+            content.append({"type": "text", "text": (
+                f"本次文件操作仅使用工作目录 {work}，相对路径以此为准。"
+                "本会话只支持文字交互，禁止使用 ask_user_question 或弹框。"
+                "如需向用户提问，请在本轮最后一条文字回复中直接提问并结束本轮，等待下一条用户消息。"
+            )})
         try:
             response = self._request("/console/chat/task", {
                 "session_id": sid, "user_id": "tianluo", "timeout": 3600,
@@ -227,10 +284,12 @@ class GDEClawAdapter(Adapter):
         if (not isinstance(data, dict) or str(data.get("task_id", task_id)) != task_id
                 or (cached and (data.get("type") != "task_result" or data.get("task_id") != task_id))):
             raise RecoveryRequired("GDEClaw 任务标识不匹配")
+        result = data.get("result") or {}
+        sid = _session_id(meta)
+        if (not isinstance(result, dict) or data.get("session_id", sid) != sid
+                or result.get("session_id", sid) != sid):
+            raise RecoveryRequired("GDEClaw 返回了其他会话的结果")
         if data.get("status") in _TERMINAL:
-            result = data.get("result") or {}
-            if not isinstance(result, dict) or result.get("session_id", _session_id(meta)) != _session_id(meta):
-                raise RecoveryRequired("GDEClaw 返回了其他会话的结果")
             row = {"type": "task_result", "task_id": task_id, "status": data["status"], "result": result}
             if not cached:
                 write(path, row, indent=None)
@@ -240,43 +299,105 @@ class GDEClawAdapter(Adapter):
         return None
 
     async def wait(self, meta, folder, check_cancel):
+        bridge = read(folder / "task.json").get("question_call")
+        trace = self.root / "trajectory" / _identifier(_session_id(meta)) / "events.jsonl"
+        size = call = state = None
+        retries = 2
         while True:
             check_cancel()
             row = await asyncio.to_thread(self._poll, meta, folder)
+            if trace.is_file() and trace.stat().st_size != size:
+                if any(is_link(p) for p in (trace.parent.parent, trace.parent, trace)):
+                    raise ValueError("GDEClaw 轨迹路径不能是链接")
+                size = trace.stat().st_size
+                call, state = await asyncio.to_thread(_popup_state, trace, meta)
+            if state == "closed":
+                return Event("error", "GDEClaw 的 ask_user_question 已结束，模拟用户未能补答，请改用文字追问")
+            if row and bridge and state == "waiting" and retries:
+                # The terminal HTTP status may arrive before the tool cancellation is flushed.
+                retries -= 1
+                await asyncio.sleep(_POLL_INTERVAL)
+                continue
             if row:
                 break
+            if state == "waiting":
+                if meta["role"] == "user":
+                    return Event("error", "模拟用户不能调用工具")
+                if meta["role"] != "target" or not meta.get("can_reply"):
+                    return Event("error", "本轮没有可用的模拟用户补答，无法响应 GDEClaw 的 ask_user_question")
+                if bridge and bridge != call:
+                    return Event("error", _POPUP_ERROR)
+                check_cancel()
+                await self.stop(meta, folder, question=call)
+                bridge = read(folder / "task.json").get("question_call")
+                continue
             await asyncio.sleep(_POLL_INTERVAL)
+        check_cancel()
         result = row["result"]
-        if row["status"] != "finished" or result.get("status") != "completed":
+        if bridge or call:
+            if (not bridge or bridge != call or state != "interrupted"
+                    or row["status"] not in ("cancelled", "canceled", "stopped")):
+                return Event("error", _POPUP_ERROR)
+        elif row["status"] != "finished" or result.get("status") != "completed":
             return Event("error", "GDEClaw 任务未成功结束")
         meta["native_id"] = _session_id(meta)
-        if meta["role"] == "user":
-            # Some console versions only expose plugin calls in the chat history.
-            history = await asyncio.to_thread(self._history, meta, folder.parent, refresh=True)
-            for entries in (result.get("output"), history.get("messages")):
-                if any(isinstance(m, dict) and m.get("type") in ("plugin_call", "tool_call")
-                       for m in entries or []):
+        # Some console versions only expose plugin calls in the chat history.
+        history = await asyncio.to_thread(self._history, meta, folder.parent, refresh=True)
+        return self._turn(meta, result, history, bridge)
+
+    @staticmethod
+    def _turn(meta, result, history, bridge):
+        question = None
+        for source, entries in (("task", result.get("output")), ("chat", history.get("messages"))):
+            for kind, tool in _calls(entries):
+                if meta["role"] == "user":
                     return Event("error", "模拟用户不能调用工具")
+                if tool.get("name") != _POPUP:
+                    continue
+                key = tool.get("call_id") or tool.get("id")
+                if key != bridge and key in meta.get("questions", ()):
+                    continue
+                if not bridge or key != bridge:
+                    return Event("error", _POPUP_ERROR)
+                args = tool.get("arguments") or tool.get("input")
+                if source == "chat" and kind in ("tool_call", "plugin_call") and args:
+                    try:
+                        question = _question_text(args)
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        return Event("error", _POPUP_ERROR)
+        if bridge:
+            if not question:
+                return Event("error", _POPUP_ERROR)
+            if bridge not in meta.setdefault("questions", []):
+                meta["questions"].append(bridge)
+            return Event("question", question)
         reply = _extract_reply(result)
         return Event("turn_end", reply) if reply is not None else Event("error", "GDEClaw 缺少最终回复")
 
     def _chat(self, meta):
         chats = self._request("/chats?user_id=tianluo")
         if isinstance(chats, list):
-            for chat in chats:
-                if chat.get("session_id") == _session_id(meta):
-                    return _identifier(chat.get("id"))
-        raise RuntimeError("无法找到对应的 GDEClaw 会话")
+            ids = [chat.get("id") for chat in chats if isinstance(chat, dict)
+                   and chat.get("session_id") == _session_id(meta) and chat.get("user_id", "tianluo") == "tianluo"]
+            if len(ids) == 1:
+                return _identifier(ids[0])
+        raise RuntimeError("无法唯一定位对应的 GDEClaw 会话")
 
-    async def stop(self, meta, folder):
+    async def stop(self, meta, folder, *, question=None):
+        path = folder / "task.json"
         if not await asyncio.to_thread(self._poll, meta, folder):
-            chat_id = await asyncio.to_thread(self._chat, meta)
-            await asyncio.to_thread(self._request, "/console/chat/stop?" + urlencode({"chat_id": chat_id}), {})
+            receipt = read(path)
+            if not receipt.get("question_call"):
+                chat_id = await asyncio.to_thread(self._chat, meta)
+                await asyncio.to_thread(self._request, "/console/chat/stop?" + urlencode({"chat_id": chat_id}), {})
+                if question:
+                    # Only our acknowledged interrupt may become a question after recovery.
+                    write(path, {**receipt, "question_call": question})
             async with asyncio.timeout(15):
                 while not await asyncio.to_thread(self._poll, meta, folder):
                     await asyncio.sleep(_POLL_INTERVAL)
         if meta["role"] == "judge":
-            await asyncio.to_thread(self._unpublish, meta, read(folder / "task.json")["created"])
+            await asyncio.to_thread(self._unpublish, meta, read(path)["created"])
 
     def _history(self, meta, dest, refresh=False):
         path = dest / "session.json"
@@ -294,9 +415,9 @@ class GDEClawAdapter(Adapter):
         expected = self._published(meta)
         messages = self._history(meta, folder.parent).get("messages") or []
         outputs = {data["call_id"]: data.get("output") for kind, data in _calls(messages)
-                   if kind == "plugin_call_output" and not data.get("is_error")}
+                   if kind == "plugin_call_output" and data.get("call_id") and not data.get("is_error")}
         for kind, data in _calls(messages):
-            if kind != "plugin_call" or data.get("name") != "Skill":
+            if kind != "plugin_call" or data.get("name") != "Skill" or not data.get("call_id"):
                 continue
             args = data.get("arguments")
             if isinstance(args, str):
@@ -319,12 +440,20 @@ class GDEClawAdapter(Adapter):
         return False
 
     def export(self, meta, dest):
-        usage, models = {}, []
+        usage, models, seen = {}, [], set()
         for message in self._history(meta, dest).get("messages") or []:
             if not isinstance(message, dict):
                 continue
-            turn = ((message.get("metadata") or {}).get("metadata") or {}).get("qwenpaw_turn_usage") or {}
+            metadata = message.get("metadata") or {}
+            native = metadata.get("metadata") or {}
+            turn = native.get("qwenpaw_turn_usage") or {}
             values = turn.get("usage") or {}
+            # One assistant turn can be split into many text, plugin and output records.
+            turn_id = native.get("trace_id") or metadata.get("original_id")
+            if values and turn_id:
+                if turn_id in seen:
+                    continue
+                seen.add(turn_id)
             for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
                 value = values.get(key)
                 if type(value) is int and value >= 0:

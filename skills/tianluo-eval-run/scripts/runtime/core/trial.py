@@ -72,8 +72,8 @@ class Trial:
         if (self.job / "cancel.json").exists():
             raise Cancelled("用户已请求取消")
 
-    async def ask(self, role, text):
-        """One durable submission per role and public conversation position."""
+    async def ask(self, role, text, *, followup=False):
+        """Persist each submission before sending, including a private format follow-up."""
         self.check_cancel()
         sessions = self.state["sessions"]
         work = self.cwd(role)
@@ -84,8 +84,12 @@ class Trial:
             }
         meta = sessions[role]
         position = len(self.state.get("messages", []))
+        if followup:
+            position = f"{position}:followup"
         if meta.get("position") != position:
             meta.update(position=position, count=meta["count"] + 1)
+            if role == "target":
+                meta["can_reply"] = self.task.user is not None and meta["count"] <= self.task.max_user_replies
             self.checkpoint()
             try:
                 await asyncio.to_thread(self.adapter.submit, meta, self.turn(role), text)
@@ -101,6 +105,9 @@ class Trial:
             safe = isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", name)
             label = f"（{name}）" if safe else ""
             raise RuntimeError(f"{role} 工具权限被拒绝{label}，禁止代批")
+        if event.kind == "question" and role == "target" and meta["can_reply"]:
+            self.state["pending_question"] = True
+            return event.text
         if event.kind != "turn_end":
             raise RuntimeError(f"{role} 执行异常: {event.text}")
         return event.text
