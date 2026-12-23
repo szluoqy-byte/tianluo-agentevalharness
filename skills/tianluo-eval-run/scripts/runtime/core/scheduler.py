@@ -12,7 +12,9 @@ async def schedule(job, config, trials):
     targets = config["target_concurrency"]
     judges = config["judge_concurrency"]
     # A shared workspace must never expose an active Judge's rules to another Target.
-    capacity = 1 if catalog()[config["runtime_type"]].serial else targets + 2 * judges
+    runtime = config["runtime_type"]
+    serial = runtime != "local-python" and catalog()[runtime].serial
+    capacity = 1 if serial else targets + 2 * judges
     incoming, ready = deque(), deque()
     active = {}
     blocked = []

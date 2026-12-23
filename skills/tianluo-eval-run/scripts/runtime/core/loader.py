@@ -14,7 +14,7 @@ from pathlib import Path
 
 _OPTIONS = {
     "target_timeout", "judge_timeout", "environment_timeout", "max_user_replies",
-    "eval_skill", "prepare", "cleanup",
+    "judge_dir", "prepare", "cleanup",
 }
 _INDEX = ".tianluo-files.json"
 _MARKERS = {"task.toml", "instruction.md", "user.md", "environment", "tests", "solution"}
@@ -57,8 +57,8 @@ class Task:
     path: Path
     instruction: str
     user: str | None
-    eval_skill: Path
-    eval_name: str
+    judge_dir: Path
+    judge_skill_name: str | None
     prepare: Path | None
     cleanup: Path | None
     target_timeout: float
@@ -67,6 +67,10 @@ class Task:
     max_user_replies: int
     input_hash: str
     eval_hash: str
+
+    @property
+    def grading_mode(self) -> str:
+        return "script" if self.judge_skill_name is None else "judge"
 
 
 def _within(root: Path, path: Path) -> Path:
@@ -151,6 +155,20 @@ def _skill_name(path: Path) -> str:
     return name
 
 
+def _judge_entry(directory: Path) -> Path:
+    # Match the reserved names exactly, even on case-insensitive disks.
+    names = os.listdir(directory)
+    if "judge.py" in names:
+        script = directory / "judge.py"
+        if not script.is_file():
+            raise ValueError(f"保留评分入口必须是 Python 文件: {script}")
+        return script
+    skill = directory / "judge-skill"
+    if "judge-skill" in names and skill.is_dir() and "SKILL.md" in os.listdir(skill):
+        return skill / "SKILL.md"
+    raise ValueError(f"评分目录缺少 judge.py 或 judge-skill/SKILL.md: {directory}")
+
+
 def _timeout(config: dict, key: str, default: float) -> float:
     value = config.get(key, default)
     if type(value) not in (int, float) or value <= 0 or not math.isfinite(value):
@@ -204,21 +222,32 @@ def _task(files: _Inventory, path: Path) -> Task:
             raise ValueError(f"{key} 必须指向 .py、.ps1 或 .sh 文件: {item}")
         return item
 
-    skill = reference(config.get("eval_skill", "tests/eval-skill"))
-    name = _skill_name(skill / "SKILL.md")
+    judge_dir = reference(config.get("judge_dir", "tests"))
+    entry = _judge_entry(judge_dir)
+    if entry.name == "judge.py":
+        name = None
+        # Script dependencies live beside judge.py. A dormant Skill is neither
+        # an input to the script nor a reason to request a new evaluation.
+        rules = files.dirs[judge_dir].difference(files.dirs.get(judge_dir / "judge-skill", ()))
+    else:
+        name = _skill_name(entry)
+        rules = files.dirs[entry.parent]
     prepare, cleanup = script("prepare"), script("cleanup")
     shared = files.root / "shared"
-    scoring = files.dirs[skill].union(
+    scoring = rules.union(
         files.dirs.get(path / "solution", ()), files.dirs.get(shared / "references", ())
     )
-    inputs = files.dirs[path].union(files.dirs.get(shared / "environment", ()))
+    inputs = files.dirs[path].difference(
+        files.dirs.get(path / "tests", ()), files.dirs[judge_dir], files.dirs.get(path / "solution", ())
+    )
+    inputs.update(files.dirs.get(shared / "environment", ()))
     inputs.update(script for script in (prepare, cleanup) if script is not None)
     return Task(
         path.name,
         path,
         instruction,
         user,
-        skill,
+        judge_dir,
         name,
         prepare,
         cleanup,
@@ -226,7 +255,7 @@ def _task(files: _Inventory, path: Path) -> Task:
         _timeout(config, "judge_timeout", 300),
         _timeout(config, "environment_timeout", 300),
         replies,
-        files.digest(inputs - scoring),
+        files.digest(inputs),
         files.digest(scoring),
     )
 

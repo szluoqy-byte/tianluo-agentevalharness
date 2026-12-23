@@ -24,7 +24,7 @@ class DemoAdapter(CLIAdapter):
 - 类属性直接写字面量。Run 仅读取本目录的普通文件，不递归，不执行声明。实际运行时才导入匹配的模块。不要从任务、工作目录或环境变量加载适配器代码。
 - `signals` 中任一条件成立即匹配。变量名表示非空，`名称=值` 表示精确匹配。多种运行态同时匹配会停止。恢复时只认原 ID 和实例。
 - `private_dir` 指定私有目录，归档时排除。Judge 默认在其工作目录的 `<private_dir>/skills/` 中暂存本次评分规则。
-- `secrets` 可选，只列变量名。环境脚本不继承这些变量。共享工作区需要逐条执行时声明 `serial = True`，默认支持并发。
+- `secrets` 可选，只列变量名。Run 直接执行的环境脚本和 `judge.py` 不继承这些变量。共享工作区需要逐条执行时声明 `serial = True`，默认支持并发。
 
 ## 实现会话
 
@@ -38,4 +38,4 @@ CLI 可继承 [CLIAdapter](../scripts/runtime/adapters/cli/__init__.py)，实现
 - 仅在 Target 的 `meta["can_reply"]` 为真且宿主已停在可续聊的公开提问时，可返回 `Event("question", text)`。核实本轮和原会话，只转述题面及可见选项。已超时或无法核实则报异常。
 - `skill_directory(workspace, name)` 返回评分规则的暂存位置。`verify_skill(meta, folder, name)` 核对本次会话指定 Skill 的调用和成功回执。有路径回执时匹配快照，只有可用名单时返回 `False`。`export(meta, dest)` 保存会话并返回 `SessionExport`。
 
-用 `python3.11 scripts/run.py adapters demo` 核对说明。在临时项目检查一次新建、续聊、权限拒绝、中断恢复和重评。适配器负责宿主交互，评分规则由任务的 Eval Skill 定义。
+用 `python3.11 scripts/run.py adapters demo` 核对说明。在临时项目检查一次新建、续聊、权限拒绝、中断恢复和重评。适配器负责宿主交互，Agent 判分时由 Judge Agent 原生加载 Judge Skill。生效评分目录有 `judge.py` 时，Run 跳过 Judge 会话和原生 Skill 加载，直接执行脚本。

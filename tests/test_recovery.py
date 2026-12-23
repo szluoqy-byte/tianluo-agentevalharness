@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/tianluo-eva
 from runtime.adapters import Event
 from runtime.adapters.cli import CLIAdapter
 from runtime.core import dialogue, environment, scheduler
-from runtime.core.store import RecoveryRequired, write
-from runtime.core.trial import Trial
+from runtime.core.store import RecoveryRequired, read, write
+from runtime.core.trial import Cancelled, Trial
 
 
 class ReceiptTests(unittest.IsolatedAsyncioTestCase):
@@ -161,6 +161,52 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         ):
             await adapter.wait(meta, folder, cancel)
         self.assertEqual([c.args[0] for c in sleep.await_args_list], [0.1, 0.2, 0.4, 0.8, 1, 1])
+
+    async def test_resume_judge_script_requires_matching_exit_receipt_even_if_reward_exists(self):
+        self.task.grading_mode = "script"
+        self.task.judge_timeout = 300
+        self.trial.state.update(judge_script_id="attempt", judge_deadline=1e10)
+        self.trial.checkpoint()
+        self.trial.save("EVALUATING")
+        write(self.trial.cwd("judge") / "output/reward.json", {"verdict": "pass", "reward": 1, "reason": "ok"})
+        receipt = self.trial.path / "judge.json"
+        with patch.object(environment, "run_local") as run:
+            for data in (None, {"run_id": "other", "exit_code": 0}, {"run_id": "attempt", "exit_code": False}):
+                if data:
+                    write(receipt, data)
+                with self.assertRaisesRegex(RecoveryRequired, "judge.py"):
+                    await self.open_trial().resume()
+            (self.job / "cancel.json").touch()
+            with self.assertRaises(RecoveryRequired):
+                await self.open_trial().resume()
+            (self.job / "cancel.json").unlink()
+            write(receipt, {"run_id": "attempt", "exit_code": 0})
+            resumed = self.open_trial()
+            await resumed.resume()
+            self.assertEqual((resumed.phase, resumed.result["verdict"]), ("TERMINAL", "pass"))
+            run.assert_not_called()
+        self.cli.submit.assert_not_called()
+
+    async def test_deadline_during_script_cancellation_waits_for_stop_receipt(self):
+        proc = Mock(pid=123, returncode=None, wait=AsyncMock(return_value=-9))
+        receipt = self.trial.path / "judge.json"
+
+        async def during_stop(func, pid, *, force):
+            self.assertIs(func, environment.stop_tree)
+            task.cancel()  # The outer scoring deadline expires during process shutdown.
+            await asyncio.sleep(0)
+            proc.returncode = -9
+
+        with (
+            patch.object(asyncio, "create_subprocess_exec", return_value=proc),
+            patch.object(asyncio, "to_thread", new=during_stop),
+        ):
+            task = asyncio.create_task(environment.run_local(
+                ["judge.py"], self.job, None, receipt, check_cancel=Mock(side_effect=Cancelled),
+            ))
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(read(receipt)["exit_code"], -9)
 
     async def test_resume_script_requires_receipt_and_never_repeats_it(self):
         for phase, code in (("prepare", 0), ("cleanup", 1)):

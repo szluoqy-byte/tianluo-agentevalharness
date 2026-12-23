@@ -81,8 +81,8 @@ class AssetContractTests(unittest.TestCase):
         self.assertEqual([total], load_tasks(total.path))
         self.assertEqual((600, 300), (total.target_timeout, total.judge_timeout))
         self.assertFalse((total.path / "user.md").exists())
-        self.assertNotEqual(owner.eval_name, total.eval_name)
-        self.assertIn(cases[1]["rubric"], (owner.eval_skill / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertNotEqual(owner.judge_skill_name, total.judge_skill_name)
+        self.assertIn(cases[1]["rubric"], (owner.judge_dir / "judge-skill/SKILL.md").read_text(encoding="utf-8"))
         self.assertEqual(3, owner.max_user_replies)
         self.assertEqual((owner.path / "task.toml").read_bytes(), b"max_user_replies = 3\n")
         self.assertEqual(cases[1]["user"], (owner.path / "user.md").read_text(encoding="utf-8"))
@@ -114,6 +114,64 @@ class AssetContractTests(unittest.TestCase):
         (folder / "task.toml").write_text('task_id="other"', encoding="utf-8")
         self.assert_invalid()
 
+    def test_only_exact_reserved_entry_routes_to_script_without_executing_it(self):
+        folder = self.ticket()
+        directory = folder / "tests"
+        marker = self.work / "ran"
+        for name in ("other.py", "Judge.py", "nested/judge.py", "judge-skill/scripts/judge.py", "judge.sh"):
+            path = directory / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()", encoding="utf-8")
+        self.assertEqual(load_tasks(folder)[0].grading_mode, "judge")
+        self.assertEqual(self.review(folder)["tasks"][0]["grading_mode"], "judge")
+        (directory / "Judge.py").unlink()
+        (directory / "other.py").rename(directory / "judge.py")
+        self.assertEqual(load_tasks(folder)[0].grading_mode, "script")
+        details = self.review(folder)
+        self.assertEqual(details["tasks"][0]["grading_mode"], "script")
+        self.assertEqual(details["tasks"][0]["judge_entry"], str(directory / "judge.py"))
+        self.assertTrue(details["tasks"][0]["valid"])
+        self.assertEqual([issue["severity"] for issue in details["issues"]], ["warning"])
+        self.assertIn("不生效", details["issues"][0]["message"])
+        summary = json.loads(self.run_cli(self.reviewer, self.dataset))
+        self.assertEqual((summary["script"], summary["judge"], summary["warnings"]), (1, 0, 1))
+        self.assertFalse(marker.exists())
+        (directory / "judge.py").unlink()
+        (directory / "judge.py").mkdir()
+        self.assert_invalid()
+
+    def test_script_only_needs_instruction_and_judge_py(self):
+        folder = self.dataset / "tasks/sum"
+        directory = folder / "tests"
+        directory.mkdir(parents=True)
+        (folder / "instruction.md").write_text("1+1", encoding="utf-8")
+        (directory / "judge.py").write_text("raise AssertionError('do not execute')")
+        (task,) = snapshot_tasks(folder, self.work / "snapshot")
+        self.assertEqual(task.grading_mode, "script")
+        self.assertIsNone(task.judge_skill_name)
+        self.assertEqual(task.judge_dir, task.path / "tests")
+        self.assertEqual(self.review(folder)["issues"], [])
+        (directory / "judge.py").rename(directory / "check.py")
+        self.assert_invalid()
+
+    def test_inactive_skill_is_not_an_input_or_a_scoring_dependency(self):
+        folder = self.ticket()
+        directory = folder / "tests"
+        original = load_tasks(folder)[0]
+        (directory / "judge.py").write_text("import helper")
+        helper = directory / "helper.py"
+        helper.write_text("score = 0")
+        script = load_tasks(folder)[0]
+        self.assertEqual(script.input_hash, original.input_hash)
+        self.assertNotEqual(script.eval_hash, original.eval_hash)
+        (directory / "judge-skill/SKILL.md").write_text("deliberately invalid")
+        self.assertEqual(script, load_tasks(folder)[0])
+        self.assertTrue(self.review(folder)["ok"])
+        helper.write_text("score = 1")
+        self.assertNotEqual(script.eval_hash, load_tasks(folder)[0].eval_hash)
+        (directory / "judge.py").unlink()
+        self.assert_invalid()
+
     def test_windows_script_selection_and_snapshot(self):
         folder = self.ticket()
         scripts = folder / "environment"
@@ -129,11 +187,11 @@ class AssetContractTests(unittest.TestCase):
         (scripts / "prepare.sh").touch()
         self.assert_invalid()
         config = (
-            "eval_skill='tests\\eval-skill'\r\n"
+            "judge_dir='.\\tests'\r\n"
             "prepare='environment\\prepare.ps1'\r\n"
         )
         (folder / "task.toml").write_bytes(config.encode("utf-8-sig"))
-        for path in (folder / "instruction.md", folder / "user.md", original.eval_skill / "SKILL.md"):
+        for path in (folder / "instruction.md", folder / "user.md", original.judge_dir / "judge-skill/SKILL.md"):
             text = path.read_text(encoding="utf-8-sig")
             path.write_bytes(text.replace("\n", "\r\n").encode("utf-8-sig"))
         self.assertTrue(self.review(self.dataset)["ok"])
@@ -163,9 +221,9 @@ class AssetContractTests(unittest.TestCase):
     def test_shared_references_and_snapshots(self):
         folder = self.ticket()
         shared = self.dataset / "shared"
-        grading = shared / "eval-skills/ticket"
+        grading = shared / "judges/ticket"
         grading.parent.mkdir(parents=True)
-        (folder / "tests/eval-skill").rename(grading)
+        (folder / "tests").rename(grading)
         scripts = shared / "environment/scripts"
         scripts.mkdir(parents=True)
         (scripts / "setup.py").write_text(
@@ -173,7 +231,7 @@ class AssetContractTests(unittest.TestCase):
         )
         (scripts / "cleanup.sh").write_text("exit 1\n", encoding="utf-8")
         (folder / "task.toml").write_text(
-            'eval_skill="../../shared/eval-skills/ticket"\n'
+            'judge_dir="../../shared/judges/ticket"\n'
             "environment_timeout=21.5\n"
             'prepare="../../shared/environment/scripts/setup.py"\n'
             'cleanup="../../shared/environment/scripts/cleanup.sh"\n',
@@ -192,12 +250,12 @@ class AssetContractTests(unittest.TestCase):
         )
         frozen = self.work / "snapshot"
         (task,) = snapshot_tasks(self.dataset / "tasks", frozen)
-        self.assertEqual(frozen / "shared/eval-skills/ticket", task.eval_skill)
+        self.assertEqual(frozen / "shared/judges/ticket", task.judge_dir)
         self.assertEqual(frozen / "shared/environment/scripts/setup.py", task.prepare)
         self.assertEqual(frozen / "shared/environment/scripts/cleanup.sh", task.cleanup)
         self.assertEqual(original.input_hash, task.input_hash)
         self.assertEqual(original.eval_hash, task.eval_hash)
-        entry = grading / "SKILL.md"
+        entry = grading / "judge-skill/SKILL.md"
         entry.write_text(entry.read_text(encoding="utf-8") + "\n新规则", encoding="utf-8")
         (updated,) = load_tasks(self.dataset)
         self.assertNotEqual(task.eval_hash, updated.eval_hash)
@@ -242,7 +300,10 @@ class AssetContractTests(unittest.TestCase):
         prepare.write_text("exit 0", encoding="utf-8")
         self.assertEqual(prepare, load_tasks(self.dataset)[0].prepare)
         for bad in (
-            'eval_skill="no-such-evaluator"',
+            'judge_dir="no-such-evaluator"',
+            'judge_dir="tests/judge-skill"',
+            'judge_dir="instruction.md"',
+            'eval_skill="tests/judge-skill"',
             'prepare="missing.py"',
             'cleanup="user.md"',
             "max_user_replies=true",
@@ -262,12 +323,12 @@ class AssetContractTests(unittest.TestCase):
     def test_traversal_and_windows_path_syntax(self):
         folder = self.ticket()
         out = self.work / "outside"
-        shutil.copytree(folder / "tests/eval-skill", out)
+        shutil.copytree(folder / "tests", out)
         for bad in (
             str(out), "../../../outside", r"..\..\..\outside", r"C:\windows",
             r"C:relative", r"\root", r"\\server\share", r"\\?\C:\windows", "dir:file",
         ):
-            (folder / "task.toml").write_text(f"eval_skill='{bad}'", encoding="utf-8")
+            (folder / "task.toml").write_text(f"judge_dir='{bad}'", encoding="utf-8")
             self.assert_invalid()
 
     @unittest.skipUnless(os.name == "nt", "Windows junctions")
@@ -287,8 +348,8 @@ class AssetContractTests(unittest.TestCase):
     def test_nested_symlinks(self):
         folder = self.ticket()
         out = self.work / "outside"
-        shutil.copytree(folder / "tests/eval-skill", out)
-        link = folder / "tests/eval-skill/scripts"
+        shutil.copytree(folder / "tests/judge-skill", out)
+        link = folder / "tests/judge-skill/scripts"
         for target in (out, folder, self.work / "missing"):
             try:
                 link.symlink_to(target, target_is_directory=True)
@@ -307,7 +368,7 @@ class AssetContractTests(unittest.TestCase):
             link.unlink()
         link.symlink_to(folder / "instruction.md")
         (copied,) = snapshot_tasks(self.dataset, self.work / "frozen")
-        self.assertFalse((copied.eval_skill / "scripts").is_symlink())
+        self.assertFalse((copied.judge_dir / "judge-skill/scripts").is_symlink())
 
     @unittest.skipIf(os.name == "nt", "Requires symbolic link privilege on Windows")
     def test_unsafe_task_does_not_hide_its_sibling(self):
@@ -328,7 +389,7 @@ class AssetContractTests(unittest.TestCase):
             self.assert_invalid()
         (folder / "user.md").unlink()
         self.assertFalse(self.review(self.dataset)["tasks"][0]["user_simulation"])
-        entry = folder / "tests/eval-skill/SKILL.md"
+        entry = folder / "tests/judge-skill/SKILL.md"
         for bad in (
             "missing header",
             "---\nname: case\n---\nbody",
@@ -344,7 +405,7 @@ class AssetContractTests(unittest.TestCase):
         folder = self.ticket()
         self.assertFalse((folder / "task.toml").exists())
         (folder / "instruction.md").write_text("请核实负责人，不要追问地址。", encoding="utf-8")
-        (folder / "tests/eval-skill/SKILL.md").write_text(
+        (folder / "tests/judge-skill/SKILL.md").write_text(
             "---\nname: grade-test\ndescription: ok\n---\n禁止凭感觉评分。",
             encoding="utf-8",
         )
@@ -389,7 +450,7 @@ class AssetContractTests(unittest.TestCase):
 
     def test_single_script_grade_repeatable(self):
         (task,) = load_tasks(ROOT / "examples/single")
-        script = task.eval_skill / "scripts/check.py"
+        script = task.judge_dir / "judge.py"
         response = self.work / "response.json"
         context = self.work / "context.json"
         for index, value in enumerate(("42", "42", "42!", None)):
@@ -433,9 +494,9 @@ class AssetContractTests(unittest.TestCase):
             )
         notice = "您好，订单 A102 取货时间由 14:00 改为 16:00。"
         (work / "notice.txt").write_text(notice + "\n", encoding="utf-8-sig", newline="\r\n")
-        for sample, name in (("single", "check"), ("hybrid", "extract")):
+        for sample, name in (("single", "judge.py"), ("hybrid", "judge-skill/scripts/extract.py")):
             sample_dir = ROOT / "examples" / sample
-            (script,) = sample_dir.glob(f"tasks/*/tests/eval-skill/scripts/{name}.py")
+            (script,) = sample_dir.glob(f"tasks/*/tests/{name}")
             result = subprocess.run(
                 [sys.executable, "-B", script, context], cwd=work, timeout=10,
                 env={**os.environ, "PYTHONIOENCODING": "cp936"},

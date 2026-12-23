@@ -19,7 +19,7 @@ OUTCOMES = {
 CLEANUP = {"pending", "skipped", "succeeded", "failed", "blocked"}
 TRIAL_FIELDS = (
     "task_id", "trial_id", "repeat_index", "phase", "outcome", "verdict", "reward",
-    "cleanup_status", "error", "evidence_status", "reply_count", "stop_reason",
+    "grading_mode", "cleanup_status", "error", "evidence_status", "reply_count", "stop_reason",
 )
 DURATIONS = ("target_duration_sec", "user_duration_sec", "judge_duration_sec", "total_duration_sec")
 
@@ -140,6 +140,7 @@ def load_trial(trial, job_id, mode):
         outcome in OUTCOMES or (outcome is None and data["phase"] != "TERMINAL"), path, "outcome"
     )
     require(data["cleanup_status"] in CLEANUP, path, "cleanup_status")
+    require(data.get("grading_mode") in (None, "script", "judge"), path, "grading_mode")
     if outcome == "COMPLETED":
         reward = data["reward"]
         require(number(reward) and 0 <= reward <= 1, path, "reward")

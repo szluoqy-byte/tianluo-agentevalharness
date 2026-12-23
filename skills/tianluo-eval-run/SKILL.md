@@ -17,7 +17,7 @@ description: 在当前宿主试跑天罗对话任务、批量实测并归档，�
 
 ## 2. 临时试跑
 
-发题前只读任务目录内的普通文件。核对 `instruction.md`、`tests/eval-skill/SKILL.md` 和可选的 `user.md` 非空。缺材料说明缺口。`task.toml` 仅可含正整数 `max_user_replies`。其他配置、无法凭公开问答评分、宿主无法独立分派或续聊、共享规则或工具可能泄题时，转 Job。
+发题前只读任务目录内的普通文件。先检查 `tests/judge.py` 和 `task.toml`。有评分脚本、指定 `judge_dir` 或配置了正整数 `max_user_replies` 以外的选项时，转 Job。纯对话试跑核对 `instruction.md`、`tests/judge-skill/SKILL.md` 和可选的 `user.md` 非空。缺材料说明缺口。无法凭公开问答评分、宿主无法独立分派或续聊、共享规则或工具可能泄题时，转 Job。
 
 每次新建独立 Target 和 Judge，不继承主对话，不在同一上下文切换角色。按任务和会话 ID 匹配实际回复。分派回执、进度通知不算回复。
 
@@ -42,7 +42,7 @@ description: 在当前宿主试跑天罗对话任务、批量实测并归档，�
 | 查进度、取消、恢复 | 分别用 `status`、`cancel`、`resume`，均加 `--job 路径` |
 | 重评已结束的 Job | `rejudge --job 路径`。换规则加 `--tasks 同任务集`，只评变化项再加 `--changed` |
 
-完整 Job 和重评都由独立 Judge 原生加载指定 Eval Skill，脚本也由 Judge 在宿主权限内调用。不要自行判分。
+完整 Job 和重评按每条任务的评分目录分流。默认查 `tests/`，指定 `judge_dir` 时只查引用目录。保留入口 `judge.py` 存在时，Run 用本机 Python 直接执行，由脚本最终判分，无需 Skill，失败不补判。否则由独立 Judge Agent 原生加载 `judge-skill/SKILL.md`，按需调用辅助脚本并判分。两者都没有时报告缺口。不要自行判分。
 
 试次异常时保留现场并报告原因。未经用户要求，不修改任务或 Skill，不新建 Job 重试。
 

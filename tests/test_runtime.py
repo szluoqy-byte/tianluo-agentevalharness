@@ -36,6 +36,16 @@ class Runtime(unittest.TestCase):
         self.adapters = self.cli.parent / "runtime/adapters"
         shutil.copy2(ROOT / "tests/fixture_adapter.py", self.adapters / "fixture.py")
         self.asset = self.tasks / "tasks/total-001"
+        self.judge_script = self.asset / "tests/judge.py"
+
+    def use_judge(self):
+        self.judge_script.unlink()
+        skill = self.asset / "tests/judge-skill"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: grade-sum\ndescription: 核对结果\n---\n检查最终回答是否为 42。\n",
+            encoding="utf-8",
+        )
 
     def add_unused_adapter(self):
         (self.adapters / "unused.py").write_text(
@@ -83,7 +93,8 @@ class Runtime(unittest.TestCase):
         self.fail(str(status))
 
     def test_single_markdown_task_does_not_run_or_copy_siblings(self):
-        (self.asset / "task.toml").unlink()
+        self.use_judge()
+        self.assertFalse((self.asset / "task.toml").exists())
         other = shutil.copytree(self.asset, self.asset.parent / "other")
         job = self.start(tasks=self.asset)
         self.assertEqual(read(job / "status.json")["planned"], 1)
@@ -104,6 +115,178 @@ class Runtime(unittest.TestCase):
         self.assertEqual(self.call("resume", "--job", job)["state"], "FINISHED")
         self.assertEqual(self.analyze(job)["passed"], 1)
         self.assertEqual(self.events(), events)
+
+    def test_judge_script_has_final_say_and_can_rejudge_without_a_host(self):
+        parent = self.start(case="wrong_sum")
+        trial = parent / "trials/total-001/trial-001"
+        self.assertEqual(read(trial / "target/response.json")["text"], "41")
+        score = result(parent)
+        self.assertEqual((score["grading_mode"], score["verdict"], score["reward"]), ("script", "fail", 0))
+        self.assertEqual(score["reason"], read(trial / "work/judge/output/reward.json")["reason"])
+        self.assertEqual(score["metrics"]["actual_models"], {"target": ["fixture/observed"]})
+        self.assertEqual(set(score["metrics"]["token_usage"]), {"target"})
+        self.assertFalse((trial / "judge").exists())
+        checkpoint = read(trial / "checkpoint.json")
+        self.assertEqual(set(checkpoint["sessions"]), {"target"})
+        self.assertEqual(checkpoint["judge_script_id"], read(trial / "judge.json")["run_id"])
+        events = self.events()
+        self.assertEqual([e["role"] for e in events if e["kind"] == "open"], ["target"])
+        del self.env["TL_FIXTURE"]
+        child = Path(self.call("rejudge", "--job", parent)["job_dir"])
+        self.assertEqual(result(child)["verdict"], "fail")
+        self.assertEqual(self.events(), events)
+        report = self.analyze(child)
+        self.assertEqual(report["runtime_type"], "local-python")
+        self.assertEqual(report["actual_models"], {})
+        self.assertEqual(report["token_usage"], {})
+        self.assertEqual(report["grading_modes"], {"script": 1})
+
+    def test_mixed_scoring_and_changed_rejudge_follow_judge_dir(self):
+        other = shutil.copytree(self.asset, self.asset.parent / "other")
+        shared = shutil.copytree(ROOT / "examples/hybrid/tasks/notice-001/tests", self.tasks / "shared/grader")
+        (other / "task.toml").write_text('judge_dir = "../../shared/grader"\n', encoding="utf-8")
+        entry = shared / "judge.py"
+        shutil.copy2(self.judge_script, shared / "helper.py")
+        # Neither a dormant local judge.py nor any helper is an automatic entry point.
+        parent = self.start(case="wrong_sum")
+        plan = read(parent / "manifest.json")
+        self.assertEqual({t["task_id"]: t["grading_mode"] for t in plan["tasks"]},
+                         {"total-001": "script", "other": "judge"})
+        self.assertEqual(result(parent)["reward"], 0)
+        self.assertEqual(result(parent, "other")["reward"], 0.75)
+        self.assertFalse((parent / "trials/other/trial-001/work/judge/output/reward.json").exists())
+        self.assertEqual(self.analyze(parent)["grading_modes"], {"script": 1, "judge": 1})
+        events = self.events()
+        self.assertCountEqual([e["role"] for e in events if e["kind"] == "open"], ["target", "target", "judge"])
+        args = ("rejudge", "--job", parent, "--tasks", self.tasks, "--changed")
+        del self.env["TL_FIXTURE"]
+        entry.write_text(
+            "import sys\nfrom pathlib import Path\nfrom helper import main\nmain(Path(sys.argv[1]))\n",
+            encoding="utf-8",
+        )
+        child = Path(self.call(*args)["job_dir"])
+        self.assertEqual(read(child / "status.json")["planned"], 1)
+        self.assertEqual(result(child, "other")["grading_mode"], "script")
+        self.assertEqual(result(child, "other")["reward"], 0)
+        self.assertFalse((child / "trials/other/trial-001/work/judge/tests/judge-skill").exists())
+        self.assertEqual(self.events(), events)
+        entry.unlink()
+        self.assertEqual(self.call(*args)["state"], "NO_CHANGES")
+        self.env["TL_FIXTURE"] = "1"
+        self.use_judge()
+        changed = Path(self.call(*args)["job_dir"])
+        self.assertEqual(result(changed)["grading_mode"], "judge")
+        self.assertEqual(result(changed)["reward"], 0.75)
+        self.assertEqual([e["role"] for e in self.events()[len(events):] if e["kind"] == "open"], ["judge"])
+
+    def test_script_ignores_inactive_skill_during_execution_and_incremental_rejudge(self):
+        skill = self.asset / "tests/judge-skill"
+        skill.mkdir()
+        entry = skill / "SKILL.md"
+        entry.write_text("故意写入无效的技能说明，42 判零分", encoding="utf-8")
+        parent = self.start()
+        self.assertEqual(result(parent)["reward"], 1)
+        work = parent / "trials/total-001/trial-001/work/judge"
+        self.assertFalse((work / "tests/judge-skill").exists())
+        self.assertFalse((work / ".fixture").exists())
+        original = self.events()
+        del self.env["TL_FIXTURE"]
+        entry.write_text("只改动闲置的评分说明", encoding="utf-8")
+        args = ("rejudge", "--job", parent, "--tasks", self.tasks, "--changed")
+        self.assertEqual(self.call(*args)["state"], "NO_CHANGES")
+        self.judge_script.write_text(
+            self.judge_script.read_text(encoding="utf-8").replace('== "42"', '== "43"'), encoding="utf-8"
+        )
+        changed = Path(self.call(*args)["job_dir"])
+        self.assertEqual(result(changed)["verdict"], "fail")
+        self.assertEqual(result(parent)["verdict"], "pass")
+        self.assertEqual(self.events(), original)
+
+    def test_judge_script_context_and_filtered_environment(self):
+        self.env["FIXTURE_SECRET"] = "private"
+        self.judge_script.write_text(
+            "import json, os, sys\nfrom pathlib import Path\n"
+            "assert 'FIXTURE_SECRET' not in os.environ\n"
+            "assert len(sys.argv) == 2 and Path(sys.argv[1]) == Path.cwd() / 'eval-context.json'\n"
+            "context = json.loads(Path(sys.argv[1]).read_bytes())\n"
+            "assert Path(context['response_path']) == Path.cwd() / 'input/response.json'\n"
+            "assert Path(context['output_dir']) == Path.cwd() / 'output'\n"
+            "assert Path(__file__) == Path.cwd() / 'tests/judge.py'\n"
+            "assert not (Path.cwd() / 'tests/judge-skill').exists()\n"
+            "print('脚本输出')\n"
+            """Path('output/reward.json').write_text('{"verdict":"fail","reward":0.8,"reason":"部分正确"}')\n""",
+            encoding="utf-8",
+        )
+        workspace = self.root / "中文 workspace"
+        workspace.mkdir()
+        job = self.start("--workspace", workspace)
+        self.assertEqual((result(job)["verdict"], result(job)["reward"]), ("fail", 0.8))
+        log = job / "trials/total-001/trial-001/judge.log"
+        self.assertEqual(log.read_text(encoding="utf-8").strip(), "脚本输出")
+
+    def test_judge_script_failure_never_falls_back_to_judge(self):
+        valid = '{"verdict":"pass","reward":1,"reason":"ok"}'
+        for data, exit_code in ((valid, 7), (None, 0), ("{", 0), (valid.replace("1", "true"), 0),
+                                (valid.replace("1", "2"), 0), (valid.replace("1", '0,"reward":1'), 0)):
+            with self.subTest(data=data, exit_code=exit_code):
+                script = "from pathlib import Path\n"
+                if data is not None:
+                    script += f"Path('output/reward.json').write_text({data!r})\n"
+                self.judge_script.write_text(script + f"raise SystemExit({exit_code})\n", encoding="utf-8")
+                job = self.start()
+                score = result(job)
+                self.assertEqual(score["outcome"], "EVALUATION_ERROR")
+                self.assertIsNone(score["verdict"])
+                self.assertIsNone(score["reward"])
+                self.assertEqual(read(job / "trials/total-001/trial-001/judge.json")["exit_code"], exit_code)
+        self.assertFalse(any(e.get("role") == "judge" for e in self.events()))
+
+    def test_judge_script_insufficient_keeps_the_existing_evidence_policy(self):
+        self.judge_script.write_text(
+            "from pathlib import Path\n"
+            """Path('output/reward.json').write_text('{"insufficient":"缺少产物"}')\n""",
+            encoding="utf-8",
+        )
+        job = self.start()
+        self.assertEqual(result(job)["outcome"], "EVALUATION_ERROR")
+        self.assertIsNone(result(job)["reward"])
+        child = Path(self.call("rejudge", "--job", job)["job_dir"])
+        self.assertEqual(result(child)["outcome"], "INSUFFICIENT_EVIDENCE")
+        self.assertEqual(result(child)["reason"], "缺少产物")
+        self.assertIsNone(result(child)["reward"])
+        self.assertFalse(any(e.get("role") == "judge" for e in self.events()))
+
+    def test_judge_script_timeout_and_cancellation_stop_before_cleanup(self):
+        self.judge_script.write_text("import time, pathlib\npathlib.Path('running').touch()\ntime.sleep(30)\n")
+        (self.asset / "environment").mkdir()
+        (self.asset / "environment/cleanup.py").write_text(
+            "import json\nfrom pathlib import Path\n"
+            "assert json.loads(Path('../../judge.json').read_bytes())['exit_code'] != 0\n"
+        )
+        timed = self.start("--judge-timeout", "0.6")
+        self.assertEqual(result(timed)["outcome"], "EVALUATION_ERROR")
+        self.assertIn("judge.py", result(timed)["error"]["message"])
+        cmd = [sys.executable, self.cli, "start", "--tasks", self.tasks]
+        with subprocess.Popen(cmd, cwd=self.root, stderr=subprocess.PIPE, stdout=subprocess.PIPE,
+                              encoding="utf-8", env=self.env) as proc:
+            try:
+                cancelled = Path(proc.stderr.readline().strip().removeprefix("job_dir="))
+                self.wait(cancelled, lambda s: (cancelled / "trials/total-001/trial-001/work/judge/running").exists())
+                self.call("cancel", "--job", cancelled)
+                stdout, stderr = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 0, stderr)
+                self.assertEqual(json.loads(stdout)["state"], "CANCELLED")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        self.assertEqual(result(cancelled)["outcome"], "CANCELLED")
+        for job in (timed, cancelled):
+            trial = job / "trials/total-001/trial-001"
+            self.assertTrue((trial / "work/judge/running").exists())
+            self.assertNotEqual(read(trial / "judge.json")["exit_code"], 0)
+            self.assertEqual(result(job)["cleanup_status"], "succeeded")
+            self.assertIsNone(result(job)["reward"])
+        self.assertFalse(any(e.get("role") == "judge" for e in self.events()))
 
     def test_rejudge_rejects_mismatched_evidence_before_calling_judge(self):
         parent = self.start()
@@ -130,6 +313,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual([e["role"] for e in self.events()[before:] if e["kind"] == "open"], ["judge"])
 
     def test_concurrency_and_completion_barrier(self):
+        self.use_judge()
         large = os.environ.get("TL_LARGE_TESTS") == "1"
         count, targets, judges = (100, 10, 5) if large else (3, 2, 1)
         for i in range(2, count + 1):
@@ -212,6 +396,7 @@ class Runtime(unittest.TestCase):
         self.assertIsNone(score["reward"])
 
     def test_partial_rejudge_and_immutability(self):
+        self.use_judge()
         parent = self.start("--repeat", "3")
         (parent / "trials/total-001/trial-001/target/response.json").unlink()
         self.analyze(parent)
@@ -233,6 +418,7 @@ class Runtime(unittest.TestCase):
         self.assertNotIn("新题", path.read_text(encoding="utf-8-sig"))
 
     def test_changed_rejudge_freezes_only_changed_rules_and_resumes_once(self):
+        self.use_judge()
         other = self.asset.parent / "total-002"
         shutil.copytree(self.asset, other)
         parent = self.start("--repeat", "2")
@@ -246,14 +432,14 @@ class Runtime(unittest.TestCase):
         self.assertEqual(skipped, {"job_dir": None, "state": "NO_CHANGES", "planned": 0})
         self.assertEqual(list(parent.parent.iterdir()), [parent])
         self.env.update(TL_FIXTURE="1", FIX_CASE="blocked_judge")
-        rule = other / "tests/eval-skill/scripts/check.py"
+        rule = other / "tests/judge-skill/scripts/extract.py"
         with rule.open("a", encoding="utf-8") as f:
             f.write("\n# update\n")
         partial = self.call(*args, "--tasks", self.tasks, "--judge-concurrency", "1", expect=1)
         child = Path(partial["job_dir"])
         self.assertEqual((partial["planned"], partial["parent_planned"]), (2, 4))
         self.assertFalse((child / "snapshot/tasks/total-001").exists())
-        self.assertTrue((child / "snapshot/tasks/total-002/tests/eval-skill/scripts/check.py").is_file())
+        self.assertTrue((child / "snapshot/tasks/total-002/tests/judge-skill/scripts/extract.py").is_file())
         self.env["FIX_CASE"] = ""
         finished = self.call("resume", "--job", child)
         self.assertEqual(finished["result_counts"], {"pass": 2})
@@ -271,6 +457,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(changed["result_counts"], {"pass": 2})
 
     def test_cli_privacy_and_snapshot(self):
+        self.use_judge()
         secret_names = {"FIXTURE_SECRET"}
         excluded = {".git", ".FIXTURE"}
         for spec in catalog().values():
@@ -296,7 +483,7 @@ class Runtime(unittest.TestCase):
         (scripts / "cleanup.py").write_text(check, encoding="utf-8")
         instruction = "请计算 17 + 25。\r\n只回复数字。\r\n"
         (self.asset / "instruction.md").write_bytes(instruction.encode("utf-8-sig"))
-        entry = self.asset / "tests/eval-skill/SKILL.md"
+        entry = self.asset / "tests/judge-skill/SKILL.md"
         canonical = entry.read_text(encoding="utf-8-sig")
         entry.write_text(canonical, encoding="utf-8-sig", newline="\r\n")
         work = self.root / "中文 workspace"
@@ -308,7 +495,7 @@ class Runtime(unittest.TestCase):
         trial = job / "trials/total-001/trial-001"
         self.assertEqual((trial / "target/instruction.md").read_bytes(), instruction.encode())
         self.assertEqual((trial / "work/judge/input/instruction.md").read_bytes(), instruction.encode())
-        snapshot = job / "snapshot/tasks/total-001/tests/eval-skill/SKILL.md"
+        snapshot = job / "snapshot/tasks/total-001/tests/judge-skill/SKILL.md"
         self.assertEqual(snapshot.read_bytes(), entry.read_bytes())
         staged = trial / "work/judge/.fixture/skills/grade-sum/SKILL.md"
         self.assertEqual(staged.read_bytes(), canonical.encode())
@@ -325,7 +512,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(metrics["actual_models"], models)
         self.assertEqual(self.analyze(job)["actual_models"], models)
 
-    def test_environment_and_bad_evaluations(self):
+    def test_environment_and_script_score_survives_cleanup_failure(self):
         scripts = self.asset / "environment"
         scripts.mkdir()
         (scripts / "prepare.py").write_text("raise SystemExit(1)", encoding="utf-8")
@@ -344,12 +531,8 @@ class Runtime(unittest.TestCase):
         )
         job = self.start()
         self.assertEqual(result(job)["cleanup_status"], "failed")
-        self.assertEqual(result(job)["reward"], 0.75)
+        self.assertEqual(result(job)["reward"], 1)
         self.assertEqual(read(job / "status.json")["result_counts"], {"pass": 1})
-        for case in ("unloaded", "bad", "missing", "no_script_output"):
-            row = result(self.start(case=case))
-            self.assertEqual(row["outcome"], "EVALUATION_ERROR")
-            self.assertIsNone(row["reward"])
 
     def test_safety_boundaries_and_timeout(self):
         for case in ("permission", "bad_user"):
@@ -382,6 +565,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(sum(e["kind"] == "submit" for e in self.events()), 1)
 
     def test_unconfirmed_stop_then_resume(self):
+        self.use_judge()
         job = self.start(case="blocked", expect=1)
         self.assertEqual(result(job)["cleanup_status"], "blocked")
         self.env["FIX_ID"] = "changed"
@@ -414,6 +598,7 @@ class Runtime(unittest.TestCase):
         self.assertFalse((job / "reports").exists())
 
     def test_one_file_adds_help_execution_and_recovery(self):
+        self.use_judge()
         self.env["FIXTURE_SECRET"] = "private-value"
         help_text = subprocess.check_output(
             [sys.executable, "-B", self.cli, "adapters", "fixture"], env=self.env, encoding="utf-8",

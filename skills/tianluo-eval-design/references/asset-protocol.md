@@ -2,10 +2,10 @@
 
 ## 直接写一条任务
 
-在工作空间新建数据集，在 `tasks/<task_id>/` 下写两个 UTF-8 文件。
+在工作空间新建数据集，在 `tasks/<task_id>/instruction.md` 中保存第一次发给 Target 的请求原文。再用 UTF-8 写一个评分入口。
 
-- `instruction.md` 保存第一次发给 Target 的请求原文。
-- `tests/eval-skill/SKILL.md` 套用[评估模板](../assets/eval-skill.md.in)。把 `{{eval_name}}` 换成简短技能名，如 `grade-owner`，把 `{{rubric}}` 换成可核验的业务规则和分值。保留 YAML 头。技能名不超过 64 位，仅用小写字母、数字和分隔单词的单个连字符。
+- **脚本判分**　写 `tests/judge.py`，按下文约定读取证据并写出最终结果。无需额外的 Markdown 规则。
+- **Agent 判分**　写 `tests/judge-skill/SKILL.md`，可套用 [Judge Skill 模板](../assets/judge-skill.md.in)。把 `{{judge_skill_name}}` 换成简短技能名，如 `grade-owner`，把 `{{rubric}}` 换成可核验的业务规则和分值。保留 YAML 头。技能名不超过 64 位，仅用小写字母、数字和分隔单词的单个连字符。
 
 纯对话任务用「首条请求、公开问答、最终回复」描述验收条件。同一份规则可直接判读对话，也可核对 Job 证据。确实要查文件、运行脚本或访问外部状态时，写清依赖。Run 负责记录评分，无需在每条任务中重复定义输出格式。
 
@@ -17,7 +17,7 @@
 
 ## 批量生成
 
-自行将已确认的任务整理成数组，例如 `cases.json`。脚本把 `instruction`、`rubric` 和可选 `user` 写入上述文件，指定 `max_user_replies` 时才生成 `task.toml`。
+将已确认的 Agent 判分任务整理成数组，例如 `cases.json`。脚本把 `instruction`、`rubric` 和可选 `user` 分别写入 `instruction.md`、`tests/judge-skill/SKILL.md` 和 `user.md`，指定 `max_user_replies` 时才生成 `task.toml`。
 
 ```json
 [
@@ -55,7 +55,7 @@ max_user_replies = 3
 target_timeout = 120
 judge_timeout = 90
 environment_timeout = 60
-eval_skill = "../../shared/eval-skills/grade-receipt"
+judge_dir = "../../shared/judges/receipt"
 prepare = "../../shared/environment/scripts/prepare.py"
 cleanup = "../../shared/environment/scripts/cleanup.py"
 ```
@@ -64,11 +64,12 @@ cleanup = "../../shared/environment/scripts/cleanup.py"
 
 - 环境脚本默认在 `environment/` 查找 `prepare` 和 `cleanup`，支持 `.py`、`.ps1`、`.sh`。同一阶段有多个候选时显式指定。跨平台优先用 Python。含中文的 PowerShell 5.1 脚本保存为带 BOM 的 UTF-8，Bash 脚本使用 LF。
 - 环境脚本在 Trial 工作目录运行，可使用 `TL_TASK_DIR`、`TL_WORK_DIR`、`TL_OUTPUT_DIR`、`TL_JOB_ID`、`TL_TASK_ID` 和 `TL_TRIAL_ID`。不依赖仓库或其他 Skill。
-- 评分脚本和参考材料优先放进评估器的 `scripts/` 和 `references/`。任务的 `solution/` 和数据集的 `shared/references/` 可通过 `eval-context.json` 的 `solution_path` 和 `shared_references_path` 读取。
+- `judge_dir` 指向整个评分目录，默认是本任务的 `tests/`。上例对应 `shared/judges/receipt/judge.py` 或 `shared/judges/receipt/judge-skill/SKILL.md`。显式引用后只检查这个目录。
+- 任务的 `solution/` 和数据集的 `shared/references/` 可通过 `eval-context.json` 的 `solution_path` 和 `shared_references_path` 读取。
 
 ## 需要脚本时
 
-由 Judge 用原生工具加载 Eval Skill，按其中的说明在宿主权限内运行脚本，参数为本次 `eval-context.json` 路径。路径含空格时完整引用。
+评分目录根部的 `judge.py` 是保留入口，大小写须完全一致。两个入口并存时脚本优先，Review 提示 `judge-skill/` 未生效。两者均缺失时任务无效。
 
-- **脚本直接给分**　使用保留入口 `scripts/check.py`。脚本向 `output_dir/reward.json` 写入 `verdict`（pass 或 fail）、`reward`（0 到 1）和非空 `reason`。必要证据采集失败时仅写 `{"insufficient":"具体缺口"}`。Judge 不补写或改分。
-- **脚本提取事实，Judge 判分**　取证脚本另取名，如 `scripts/extract.py`。写清事实与语义判断如何合成分数。Judge 直接回复结论，无需转抄脚本结果。
+- **脚本直接给分**　Run 在 `work/judge/` 用本机 Python 执行 `tests/judge.py`，唯一参数是 `eval-context.json` 的绝对路径。把依赖放在 `judge.py` 旁，用 `__file__` 定位。Run 不复制闲置的 `judge-skill/` 到脚本工作目录。脚本读取 `response_path`、`artifacts_path`、可选的 `conversation_path` 等证据，向 `output_dir/reward.json` 写入 `verdict`（pass 或 fail）、`reward`（0 到 1）和非空 `reason`。必要证据采集失败时仅写 `{"insufficient":"具体缺口"}`。业务失败也应正常退出。非零退出或输出无效会导致评分异常，不启动 Judge Agent。
+- **Agent 判分**　把取证脚本和参考资料放在 `judge-skill/scripts/` 和 `judge-skill/references/`。Judge Agent 原生加载 Judge Skill，按需在宿主权限内调用 `scripts/extract.py` 等辅助脚本。写清参数、提取的事实与语义判断如何合成分数。Judge Agent 直接回复结论，无需转抄脚本结果。

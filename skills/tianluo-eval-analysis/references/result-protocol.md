@@ -4,13 +4,15 @@
 
 | 文件 | 如何使用 |
 |---|---|
-| `manifest.json` | 读取 `job_id`、`mode`（full 或 rejudge）、`repeat`、运行态信息、创建时间和任务列表。任务包含 `task_id`、`input_hash`、`eval_hash`。 |
+| `manifest.json` | 读取 `job_id`、`mode`（full 或 rejudge）、`repeat`、运行态信息、创建时间和任务列表。任务包含 `task_id`、`input_hash`、`eval_hash` 和计划评分方式 `grading_mode`。 |
 | `status.json` | 核对 `job_id`、`state`、`planned` 和 `terminal`。计划数等于任务数乘重复次数。 |
 | `trials/<task_id>/<trial_id>/result.json` | 按任务和 `repeat_index` 对齐。计数以 `phase=TERMINAL` 的试次为准。仅 `outcome=COMPLETED` 可给出判定与评分。直接读 `reason` 和 `metrics`，耗时以秒计，Token 按角色和指标分开。 |
 
 ## 单 Job
 
-配置模型来自 `manifest.json` 的 `model`。各试次的 `metrics.actual_models` 按 `target`、`user`、`judge` 去重汇总。重评只展示本次 Judge 的实际模型。缺失时显示 N/A，不用配置值推断。
+`grading_modes` 按已结束试次的 `grading_mode` 计数。进入评分阶段才记录 `script`（Run 直接执行 `judge.py`）或 `judge`（Judge Agent 加载 Judge Skill 后最终判分）。两者均用 `judge_duration_sec` 记录评分耗时。脚本评分没有 Judge 会话、模型或 Token。
+
+配置模型来自 `manifest.json` 的 `model`。各试次的 `metrics.actual_models` 按 `target`、`user`、`judge` 去重汇总。重评只统计本次实际调用的 Judge，纯脚本重评的运行态为 `local-python`。缺失时显示 N/A，不用配置值推断。
 
 总体通过率以计划数为分母，有效通过率以有效判定数为分母。有效评估率和完成率的分母都是计划数。只对有效判定计算平均分。异常和取消不记业务失败。清理失败单列，不修改分数。P95 使用从小到大排序后第 `ceil(0.95 × 样本数)` 个值。无可用样本或分母为零时，JSON 为 null，文档显示 N/A。
 

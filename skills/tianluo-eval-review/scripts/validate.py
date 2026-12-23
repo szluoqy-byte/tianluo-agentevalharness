@@ -12,7 +12,7 @@ from pathlib import Path
 
 _OPTIONS = {
     "target_timeout", "judge_timeout", "environment_timeout", "max_user_replies",
-    "eval_skill", "prepare", "cleanup",
+    "judge_dir", "prepare", "cleanup",
 }
 MARKERS = {"task.toml", "instruction.md", "user.md", "environment", "tests", "solution"}
 ASSET_ERRORS = (ValueError, OSError, RuntimeError, OverflowError)
@@ -117,6 +117,20 @@ def check_skill(path: Path) -> None:
             raise ValueError("name 应为 1 至 64 位小写字母、数字及连字符，不能是 Windows 设备名")
 
 
+def judge_entry(directory: Path) -> Path:
+    # Match the reserved names exactly, even on case-insensitive disks.
+    names = os.listdir(directory)
+    if "judge.py" in names:
+        script = directory / "judge.py"
+        if not script.is_file():
+            raise ValueError(f"保留评分入口必须是 Python 文件: {script}")
+        return script
+    skill = directory / "judge-skill"
+    if "judge-skill" in names and skill.is_dir() and "SKILL.md" in os.listdir(skill):
+        return skill / "SKILL.md"
+    raise ValueError(f"评分目录缺少 judge.py 或 judge-skill/SKILL.md: {directory}")
+
+
 def review(source: Path) -> dict:
     issues, tasks, verified = [], [], set()
     task_id = None
@@ -176,7 +190,8 @@ def review(source: Path) -> dict:
 
     for folder in folders:
         task_id = folder.name
-        task = {"task_id": task_id, "path": str(folder), "eval_skill": None, "user_simulation": None, "valid": False}
+        task = {"task_id": task_id, "path": str(folder), "judge_dir": None, "judge_entry": None,
+                "grading_mode": None, "user_simulation": None, "valid": False}
         start = len(issues)
         try:
             if not portable_name(folder.name):
@@ -222,16 +237,26 @@ def review(source: Path) -> dict:
                     task[kind] = str(file)
                 elif file:
                     report(file, f"{kind} 入口无效", "使用可读的 .py、.ps1 或 .sh 文件")
-        skill = check(
-            config_path if "eval_skill" in config else folder / "tests/eval-skill",
-            "核对评估器目录，显式指定 eval_skill 后不回退到默认入口",
+        directory = check(
+            config_path if "judge_dir" in config else folder / "tests",
+            "核对评分目录，显式指定 judge_dir 后不回退到默认入口",
             reference,
-            config.get("eval_skill", "tests/eval-skill"),
+            config.get("judge_dir", "tests"),
         )
-        if skill:
-            task["eval_skill"] = str(skill)
-            entry = skill / "SKILL.md"
-            check(entry, "核对评估入口、名称、说明及规则", check_skill, entry)
+        if directory:
+            task["judge_dir"] = str(directory)
+            entry = check(directory, "提供 judge.py 或 judge-skill/SKILL.md", judge_entry, directory)
+            if entry:
+                task["judge_entry"] = str(entry)
+                if entry.name == "judge.py":
+                    task["grading_mode"] = "script"
+                    skill = directory / "judge-skill"
+                    if skill.is_dir():
+                        report(skill, "judge.py 拥有最终判分权，judge-skill/ 不生效",
+                               "仅保留需要的评分入口。若由 Judge Agent 判分，请移除或改名 judge.py", "warning")
+                else:
+                    task["grading_mode"] = "judge"
+                    check(entry, "核对 Judge Skill 的名称、说明及规则", check_skill, entry)
 
         task["valid"] = not any(i["severity"] == "error" for i in issues[start:])
         tasks.append(task)
@@ -261,6 +286,8 @@ def main() -> int:
         errors = sum(i["severity"] == "error" for i in issues)
         result.update(
             multi_turn=sum(bool(t["user_simulation"]) for t in tasks),
+            script=sum(t.get("grading_mode") == "script" for t in tasks),
+            judge=sum(t.get("grading_mode") == "judge" for t in tasks),
             prepare=sum("prepare" in t for t in tasks),
             cleanup=sum("cleanup" in t for t in tasks),
             errors=errors, warnings=len(issues) - errors,

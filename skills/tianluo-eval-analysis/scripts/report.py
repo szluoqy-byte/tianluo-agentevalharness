@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 CSS = Path(__file__).resolve().parents[1] / "assets" / "report.css"
 ROLES = {"target": "Target", "user": "模拟用户", "judge": "Judge"}
+GRADING = {"script": "脚本", "judge": "Judge Agent"}
 RATES = {
     "overall_pass_rate": "总体通过率",
     "valid_pass_rate": "有效通过率",
@@ -128,12 +129,15 @@ def describe_job(doc, job, root, output, label):
             f"（{r['sufficient']}/{n}），证据不足 {r['insufficient']} 条，尚未核实 {r['unknown']} 条。"
         )
     doc.block(f"异常 · {counts(job['exceptions']) or '未记录'}。清理失败 {job['cleanup_failures']} 条。")
+    if job["grading_modes"]:
+        doc.block("已结束试次的评分方式 · " + counts({GRADING[k]: n for k, n in job["grading_modes"].items()}))
     doc.block(
         f"运行态 {job['runtime_type']} {job['runtime_version']}　·　{job['created_at']}"
     )
-    roles = {"judge": "Judge"} if "rejudge" in job else ROLES
-    actual = ["、".join(job["actual_models"].get(role, [])) or None for role in roles]
-    doc.table(["配置模型", *(f"{name} 实际模型" for name in roles.values())], [[job.get("model"), *actual]])
+    if job["runtime_type"] != "local-python":
+        roles = {"judge": "Judge"} if "rejudge" in job else ROLES
+        actual = ["、".join(job["actual_models"].get(role, [])) or None for role in roles]
+        doc.table(["配置模型", *(f"{name} 实际模型" for name in roles.values())], [[job.get("model"), *actual]])
 
     rows = []
     for trial in job["trials"]:
@@ -141,13 +145,13 @@ def describe_job(doc, job, root, output, label):
         state = (trial["verdict"] or trial["outcome"]) if terminal else trial["phase"]
         link = evidence_link(root, trial["evidence_path"], output)
         rows.append([
-            trial["task_id"], trial["repeat_index"], state.upper(),
+            trial["task_id"], trial["repeat_index"], GRADING.get(trial["grading_mode"]), state.upper(),
             fmt(trial["reward"]) if terminal else None, trial["reason"],
             fmt(trial["metrics"].get("total_duration_sec")), trial["cleanup_status"],
             trial["reply_count"], trial["stop_reason"], link,
         ])
-    doc.table(["任务", "次数", "状态", "分数", "原因", "秒", "清理", "补答", "结束原因", "证据"], rows)
-    durations = ROLES | {"total": "整条任务"}
+    doc.table(["任务", "次数", "评分方式", "状态", "分数", "原因", "秒", "清理", "补答", "结束原因", "证据"], rows)
+    durations = ROLES | {"judge": "评分阶段", "total": "整条任务"}
     resources = [(name, job["durations"][key + "_duration_sec"]) for key, name in durations.items()]
     resources += [("Token · " + k, v) for k, v in job["token_usage"].items()]
     doc.table(

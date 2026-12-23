@@ -6,7 +6,7 @@ from statistics import fmean
 from protocol import DURATIONS
 
 ISOLATION = (
-    "评测面向可信任务。Target、模拟用户与 Judge 分开使用会话和工作目录。"
+    "评测面向可信任务。各 Agent 使用独立会话和工作目录，评分脚本在本机运行。"
     "文件系统访问权限与 Memory 隔离未经本报告验证。共享业务环境的状态与冲突由使用者负责。"
 )
 
@@ -67,6 +67,7 @@ def summarize(job):
         passed=passed,
         failed=count - passed,
         valid=count,
+        grading_modes=dict(Counter(r["grading_mode"] for r in terminal if r.get("grading_mode"))),
         overall_pass_rate=ratio(passed, n),
         valid_pass_rate=ratio(passed, count),
         valid_evaluation_rate=ratio(count, n),

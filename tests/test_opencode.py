@@ -247,7 +247,7 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p.name for p in (trial / "work/judge/output").iterdir()], ["notice-checks.json"])
 
     def test_cli_parallel_and_script_integrity(self):
-        """Alternate two local eval Skills and check independent CLI sessions."""
+        """Mix Judge Script and Judge Skill tasks and check independent CLI sessions."""
         tasks = self.work / "tasks"
         count = 10 if os.environ.get("TL_LARGE_TESTS") == "1" else 4
         for i in range(count):
@@ -264,11 +264,12 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
             score = json.loads((trial / "result.json").read_text(encoding="utf-8-sig"))
             self.assertEqual(score.get("verdict"), "fail" if i == 0 else "pass", score)
             target = json.loads((trial / "target/session/session.json").read_text(encoding="utf-8-sig"))
-            judge = json.loads((trial / "judge/session/session.json").read_text(encoding="utf-8-sig"))
-            ids.update((target["session"]["id"], judge["session"]["id"]))
+            ids.add(target["session"]["id"])
             if i % 2:
+                self.assertEqual(score["grading_mode"], "judge")
+                judge = json.loads((trial / "judge/session/session.json").read_bytes())
                 user = json.loads((trial / "user/session/session.json").read_text(encoding="utf-8-sig"))
-                ids.add(user["session"]["id"])
+                ids.update((user["session"]["id"], judge["session"]["id"]))
                 turns = json.loads((trial / "target/conversation.json").read_text(encoding="utf-8-sig"))["messages"]
                 self.assertEqual(turns[2]["kind"], "text")
                 self.assertEqual(turns[3]["text"], "登记完成。")
@@ -278,10 +279,10 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
                 )
                 continue
 
-            calls = [p for m in judge["messages"] for p in m["parts"] if p["type"] == "tool"]
-            self.assertEqual([p["tool"] for p in calls], ["skill", "bash"])
-            self.assertEqual(calls[1]["state"]["status"], "completed")
-            self.assertEqual(calls[1]["state"]["metadata"]["exit"], 0)
+            self.assertEqual(score["grading_mode"], "script")
+            self.assertFalse((trial / "judge/session").exists())
+            self.assertEqual(set(score["metrics"]["actual_models"]), {"target"})
+            self.assertEqual(json.loads((trial / "judge.json").read_bytes())["exit_code"], 0)
             # Run the original fixture independently and compare the score byte-for-byte.
             expected = self.work / f"expected-{i}"
             expected.mkdir()
@@ -295,10 +296,10 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
                     }
                 ), encoding="utf-8"
             )
-            script = ROOT / "examples/single/tasks/total-001/tests/eval-skill/scripts/check.py"
+            script = ROOT / "examples/single/tasks/total-001/tests/judge.py"
             subprocess.run([sys.executable, script, ctx], check=True, timeout=10)
             self.assertEqual(
                 (trial / "work/judge/output/reward.json").read_bytes(),
                 (expected / "reward.json").read_bytes(),
             )
-        self.assertEqual(len(ids), count * 2 + count // 2)
+        self.assertEqual(len(ids), count + 2 * (count // 2))

@@ -1,18 +1,33 @@
 """Freeze a plan once, then run or resume it in the calling process."""
 
 import asyncio
+import platform
 import shutil
 import sys
 import uuid
 from pathlib import Path
 
-from ..adapters import bind
+from ..adapters import Adapter, bind
 from .loader import load_tasks, snapshot_tasks
 from .scheduler import schedule
 from .store import is_link, now, read, write, writer
 from .trial import Trial
 
 FINAL = {"FINISHED", "CANCELLED"}
+
+
+def _runtime(workspace, tasks, mode, plan=None):
+    # A rejudge may select only script tasks out of a mixed parent Job.
+    if mode == "rejudge" and all(task.grading_mode == "script" for task in tasks):
+        version = platform.python_version()
+        identity = Adapter.fingerprint(sys.executable, version)
+        if plan and (plan["runtime_type"] != "local-python" or plan["instance_id"] != identity):
+            raise ValueError("无法确认原脚本重评运行环境")
+        return None, dict(runtime_type="local-python", runtime_version=version,
+                          instance_id=identity, model=None)
+    adapter = bind(workspace, plan)
+    return adapter, dict(runtime_type=adapter.type, runtime_version=adapter.runtime_version,
+                         instance_id=adapter.instance_id, model=adapter.configured_model)
 
 
 def inspect_job(job):
@@ -46,8 +61,9 @@ def initialize(args):
     tasks = snapshot_tasks(args.tasks, job / "snapshot", previous=originals, changed=changed)
     if not tasks:
         return None
+    mode = "rejudge" if parent else "full"
     try:
-        adapter = bind(workspace)
+        adapter, runtime = _runtime(workspace, tasks, mode)
     except BaseException:
         shutil.rmtree(job / "snapshot", ignore_errors=True)
         job.rmdir()
@@ -60,15 +76,12 @@ def initialize(args):
         "target_timeout": args.target_timeout,
         "judge_timeout": args.judge_timeout,
         "repeat": args.repeat,
-        "mode": "rejudge" if parent else "full",
-        "runtime_type": adapter.type,
-        "runtime_version": adapter.runtime_version,
-        "instance_id": adapter.instance_id,
-        "model": adapter.configured_model,
+        "mode": mode,
+        **runtime,
         "created_at": now(),
         "tasks": [
             {"task_id": t.task_id, "input_hash": originals[t.task_id]["input_hash"] if parent else t.input_hash,
-             "eval_hash": t.eval_hash}
+             "eval_hash": t.eval_hash, "grading_mode": t.grading_mode}
             for t in tasks
         ],
     }
@@ -94,9 +107,10 @@ def execute(args):
             tasks = load_tasks(job / "snapshot")
             for task, item in zip(tasks, plan["tasks"], strict=True):
                 if (task.task_id != item["task_id"] or task.eval_hash != item["eval_hash"]
+                        or task.grading_mode != item.get("grading_mode")
                         or (plan["mode"] == "full" and task.input_hash != item["input_hash"])):
                     raise ValueError(f"计划与快照不符: {task.task_id}")
-            adapter = bind(Path(plan["workspace"]), plan)
+            adapter, _ = _runtime(Path(plan["workspace"]), tasks, plan["mode"], plan)
         else:
             write(job / "status.json", {
                 "job_id": job.name, "state": "INITIALIZING", "updated_at": now(),

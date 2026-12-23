@@ -15,7 +15,6 @@ from cli_environment import PYTHON, isolated_environment, temporary_project
 
 HOST_PROMPT = "TL_HOST_START_TICKET"
 HOST_COMMAND = f"{PYTHON} .opencode/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
-CHECK = f"{PYTHON} .opencode/skills/grade-sum/scripts/check.py eval-context.json"
 EXTRACT = f"{PYTHON} .opencode/skills/grade-notice/scripts/extract.py eval-context.json"
 NOTICE = (
     "您好，订单 A102 的取货时间由今天 14:00 延至 16:00。"
@@ -65,12 +64,6 @@ def _response(messages):
     if prompt.startswith("TL_JUDGE"):
         if "grade-notice" in prompt:
             return _notice_judge(tools)
-        if "grade-sum" in prompt:
-            if not tools:
-                return "skill", {"name": "grade-sum"}
-            if len(tools) == 1:
-                return "bash", {"command": CHECK, "description": "local test only"}
-            return "Done"
         if not tools:
             return "skill", {"name": "evaluate-local-ticket"}
         return "pass 1 对话中已核实负责人和优先级，工单内容与答复一致。"
@@ -154,7 +147,6 @@ def local_opencode():
                 "bash": {
                     "*": "ask",
                     HOST_COMMAND: "allow",
-                    CHECK: "allow",
                     EXTRACT: "allow",
                 }
             },

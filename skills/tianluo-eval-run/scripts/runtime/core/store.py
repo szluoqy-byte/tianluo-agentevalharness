@@ -113,7 +113,7 @@ def writer(job: Path):
         yield
 
 
-def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
+def copy_files(source: Path, dest: Path, *, artifacts=False, omit_dir: Path | None = None) -> list[str]:
     """Copy ordinary files only. Never follow session-supplied links into other trials."""
     if is_link(source) or not source.is_dir() or is_link(dest):
         raise ValueError(f"不是有效目录: {source}")
@@ -136,6 +136,9 @@ def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
         out.mkdir(exist_ok=True)
         for name in list(dirs):
             path = base / name
+            if path == omit_dir:
+                dirs.remove(name)
+                continue
             if is_link(path) or name.casefold() in excluded:
                 dirs.remove(name)
                 skipped.append(path.relative_to(source).as_posix())

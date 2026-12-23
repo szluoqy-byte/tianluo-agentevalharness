@@ -60,23 +60,18 @@ class FixtureAdapter(CLIAdapter):
             if case == "permission":
                 return Event("permission", "admin")
             text = "负责人是谁？" if i == 1 or case == "limit" else "已完成。"
+            if "17 + 25" in (folder / "prompt.txt").read_text(encoding="utf-8"):
+                text = "41" if case == "wrong_sum" else "42"
             if case in ("correct", "repeat_correction"):
                 text = "负责人是小李。"
             (workspace / "answer.txt").write_text(text, encoding="utf-8")
         else:
             ctx = json.loads((workspace / "eval-context.json").read_bytes())
             assert Path(ctx["instruction_path"]).exists() and Path(ctx["response_path"]).exists()
-            if any((workspace / self.private_dir / "skills").glob("*/scripts/check.py")):
-                score = {"reward": True if case == "bad" else 0.75, "verdict": "pass", "reason": "test"}
-                if case == "missing":
-                    score = {"insufficient": "不能核实"}
-                if case != "no_script_output":
-                    (workspace / "output/reward.json").write_text(json.dumps(score), encoding="utf-8")
-                text = "fail 0 不应覆盖脚本评分"
-            else:
-                text = {"missing": "insufficient 不能核实", "bad": "pass 2 越界"}.get(
-                    case, "pass 0.75 已确认小王"
-                )
+            assert not (workspace / "tests/judge.py").exists()
+            text = {"missing": "insufficient 不能核实", "bad": "pass 2 越界"}.get(
+                case, "pass 0.75 已确认小王"
+            )
         return Event("turn_end", text)
 
     def verify_skill(self, meta, folder, name):

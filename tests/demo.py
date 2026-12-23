@@ -132,6 +132,11 @@ def verify_archive(job, count, restarted, reports):
     print(reports["html"])
     if summary["passed"] != count:
         sys.exit("本地样例有未通过项，详见报告。")
+    trial = job / "trials/total-001/trial-001"
+    score = json.loads((trial / "result.json").read_bytes())
+    receipt = json.loads((trial / "judge.json").read_bytes())
+    if score["grading_mode"] != "script" or receipt["exit_code"] != 0 or (trial / "judge/session").exists():
+        sys.exit("求和任务应仅由 Run 直接执行 judge.py 判分")
     if count >= 3:
         trial = job / "trials/notice-003/trial-001"
         facts = json.loads((trial / "work/judge/output/notice-checks.json").read_text(encoding="utf-8-sig"))

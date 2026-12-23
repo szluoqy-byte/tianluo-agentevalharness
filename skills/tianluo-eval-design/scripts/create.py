@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "eval-skill.md.in"
+TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "judge-skill.md.in"
 FIELDS = {"task_id", "instruction", "rubric", "user", "max_user_replies"}
 
 
@@ -59,7 +59,7 @@ def create(cases: list, output: Path) -> None:
     try:
         for case in cases:
             task = output / "tasks" / case["task_id"]
-            skill = task / "tests" / "eval-skill"
+            skill = task / "tests" / "judge-skill"
             skill.mkdir(parents=True)
             (task / "instruction.md").write_text(case["instruction"], encoding="utf-8", newline="\n")
             if "user" in case:
@@ -68,7 +68,7 @@ def create(cases: list, output: Path) -> None:
                 config = f"max_user_replies = {case['max_user_replies']}\n"
                 (task / "task.toml").write_text(config, encoding="utf-8", newline="\n")
             suffix = hashlib.sha256(case["task_id"].encode("utf-8")).hexdigest()[:12]
-            content = template.replace("{{eval_name}}", f"grade-{suffix}")
+            content = template.replace("{{judge_skill_name}}", f"grade-{suffix}")
             (skill / "SKILL.md").write_text(
                 content.replace("{{rubric}}", case["rubric"]), encoding="utf-8", newline="\n"
             )

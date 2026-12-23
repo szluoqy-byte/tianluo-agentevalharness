@@ -131,26 +131,32 @@ class Trial:
 
     def classify(self, exc, default):
         outcome = default
+        message = str(exc) or type(exc).__name__
         if isinstance(exc, Cancelled):
             outcome = "CANCELLED"
         elif isinstance(exc, TimeoutError) and default == "EXECUTION_ERROR":
             outcome = "TIMEOUT"
-        self.result.update(
-            outcome=outcome, error={"phase": self.phase, "message": str(exc) or type(exc).__name__}
-        )
+        elif isinstance(exc, TimeoutError) and default == "EVALUATION_ERROR":
+            scorer = "judge.py" if self.task.grading_mode == "script" else "Judge"
+            message = str(exc) or f"{scorer} 评分超时"
+        self.result.update(outcome=outcome, error={"phase": self.phase, "message": message})
 
     async def resume(self):
         """Run one scheduler lane, entering at the last durable phase."""
         if self.phase == "TERMINAL":
             return
         if self.phase == "PENDING":
-            if self.state["sessions"] or (self.path / "environment/prepare.json").exists():
+            if (self.state["sessions"] or "judge_script_id" in self.state
+                    or (self.path / "environment/prepare.json").exists()):
                 raise RecoveryRequired("试次进度缺失，禁止重复执行")
             self.state.setdefault("started", time())
             self.checkpoint()
         elif not (self.path / "checkpoint.json").is_file():
             raise RecoveryRequired("缺少试次检查点，禁止重复执行")
         elif self.phase in ("EXECUTING", "EVALUATING", "COLLECTING", "PERSISTING"):
+            if self.phase == "EVALUATING" and "judge_script_id" in self.state:
+                # Even cancellation/expiry must not start cleanup under a live script.
+                evaluator.confirm_judge_script(self)
             for role, meta in self.state["sessions"].items():
                 if meta["role"] != role or meta["directory"] != str(self.cwd(role)):
                     raise RecoveryRequired("会话与工作目录不匹配")
@@ -164,7 +170,7 @@ class Trial:
                 await self.execute()
             if not self.result["outcome"]:
                 self.save("EVALUATION_QUEUED")
-                return  # Release the Target slot before queueing for Judge.
+                return  # Release the Target slot before queueing for scoring.
         elif self.phase in ("EVALUATION_QUEUED", "EVALUATING", "PERSISTING"):
             await self.evaluate()
         elif self.phase != "CLEANING":
@@ -182,7 +188,7 @@ class Trial:
                 self.classify(exc, "PREPARE_ERROR")
                 return
         if self.phase != "COLLECTING":
-            reason = await self.run_agent("target", dialogue.converse)
+            reason = await self.run_stage("target", dialogue.converse)
             self.result["stop_reason"] = reason or self.result["outcome"].lower()
             self.checkpoint()
             self.save("COLLECTING")
@@ -205,7 +211,7 @@ class Trial:
                 outcome="INSUFFICIENT_EVIDENCE", evidence_status="insufficient", reason=str(exc)
             )
 
-    async def run_agent(self, role, action):
+    async def run_stage(self, role, action):
         """Both lanes use a single deadline across turns and restarts."""
         if role == "target":
             phase, timer, error = "EXECUTING", "deadline", "EXECUTION_ERROR"
@@ -231,7 +237,8 @@ class Trial:
 
     async def evaluate(self):
         if self.phase != "PERSISTING":
-            await self.run_agent("judge", evaluator.judge)
+            self.result["grading_mode"] = self.task.grading_mode
+            await self.run_stage("judge", evaluator.evaluate)
             self.checkpoint()
             self.save("PERSISTING")
         await self.stop()

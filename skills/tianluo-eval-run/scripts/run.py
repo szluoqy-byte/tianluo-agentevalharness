@@ -46,9 +46,9 @@ def parse():
                 "--workspace", type=Path, default=Path.cwd() if action == "start" else None
             )
             sub.add_argument("--target-concurrency", type=positive, default=10)
-            sub.add_argument("--judge-concurrency", type=positive, default=5)
+            sub.add_argument("--judge-concurrency", type=positive, default=5, help="脚本和 Judge 共用的评分并发上限")
             sub.add_argument("--target-timeout", type=seconds)
-            sub.add_argument("--judge-timeout", type=seconds)
+            sub.add_argument("--judge-timeout", type=seconds, help="单次评分时限（秒），适用于脚本和 Judge")
         if action == "start":
             sub.add_argument("--repeat", type=positive, default=1)
         if action == "rejudge":

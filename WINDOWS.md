@@ -31,9 +31,10 @@ py -3 -X utf8 -B -m unittest discover -s tests
 - **宿主检测**　从仓库根目录执行 `py -3 -X utf8 .\skills\tianluo-eval-run\scripts\run.py adapters` 可检查识别条件，追加适配器 ID 查看配置说明。查询不连接宿主。核对 Job 中 `manifest.json` 的 `runtime_type`。
 - **中文输入**　PowerShell 5.1 通过管道传递中文可能损坏内容。批量创建时优先用 `--input` 传文件，支持 UTF-8、带 BOM 的 UTF-8 或 UTF-16。示例见[资产协议](skills/tianluo-eval-design/references/asset-protocol.md)。
 - **环境脚本**　优先使用 `.py`。`.ps1` 优先使用 `pwsh`，其次为 `powershell.exe`，遵循系统执行策略。兼容 5.1 的中文脚本保存为带 BOM 的 UTF-8。`.sh` 用 LF，准备 Git for Windows 的 Bash。
+- **评分脚本**　保留入口严格拼写为 `judge.py`。Run 用当前 Python 直接执行，路径含空格时也会把上下文路径作为单个参数传入。脚本使用本机账号权限。
 
 ## 3. 恢复与查证
 
 - 建议用短路径工作区，例如 `D:\tl`。遇到 `WinError 206` 时检查[长路径设置](https://docs.python.org/3/using/windows.html#removing-the-max-path-limitation)。恢复在途 Job 时保留原工作目录，避免同步工具或编辑器独占正在更新的文件。
 - Job 可由宿主后台托管。遇到 `RECOVERY_REQUIRED`，先查 `blocked` 和试次回执，核实后再让 Run 恢复。详见[运行手册](skills/tianluo-eval-run/references/usage.md)。
-- 核对 `target/conversation.json` 的中文、Judge 调用回执和报告证据链接。跨盘无法生成相对链接时，报告显示 Job 内路径。用目录权限保护 `jobs`，分享前确认原始会话、日志与文件不含私密内容。
+- 核对 `target/conversation.json` 的中文、评分回执和报告证据链接。脚本评分查试次下的 `judge.json`，Judge 评分查原生 Skill 调用回执。跨盘无法生成相对链接时，报告显示 Job 内路径。用目录权限保护 `jobs`，分享前确认原始会话、日志与文件不含私密内容。

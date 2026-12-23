@@ -1,4 +1,4 @@
-"""Judge invokes this script with the path to eval-context.json."""
+"""Run invokes this final scorer with the absolute path to eval-context.json."""
 import json
 import sys
 from pathlib import Path

@@ -17,15 +17,16 @@ description: 从业务需求、测试用例、业务知识或被测 Skill 设计
 |---|---|
 | `instruction.md` | 给被测 Agent（Target）的原始请求和约束。事实能从题面、工具或追问获得，不泄露答案。 |
 | `user.md` | 仅多轮需要。写用户知道什么、何时回答和结束。只答所问。确需主动纠错时单独写 `@correct 触发条件和允许公开的答复`，每行限一次。 |
-| `tests/eval-skill/SKILL.md` | 给评分者（Judge）写明各条件可见的证据、等价做法、分值和通过条件。YAML 头含 `name`（如 `grade-owner`）和非空 `description`。 |
+| `tests/judge.py` | 脚本判分时使用。基于证据直接输出判定、分数和依据，无需 `SKILL.md`。 |
+| `tests/judge-skill/SKILL.md` | Agent 判分时使用。写明证据、等价做法、分值和通过条件。YAML 头含 `name`（如 `grade-owner`）和非空 `description`。 |
 
 默认最多补答 5 次，合并回答计一次。核实上限内能问齐。Judge 只依据公开问答、回复和交付物，不能依赖用户私有设定或未记录操作。
 
-语义判断由 Judge 给判定、0–1 分和关键依据。确认未交付按规则评分，采集失败无法判断时说明缺口，不补零。只有脚本直接给分才用 `scripts/check.py`，提取事实用其他名称并说明如何合并结果。
+两个评分入口选一个。保留入口 `judge.py` 存在时 Run 直接执行，不启动 Judge Agent。需语义判断时只创建 Judge Skill，把取证脚本放在 `judge-skill/scripts/` 并写明调用条件，由 Judge Agent 给判定、0–1 分和关键依据。确认未交付按规则评分，采集失败无法判断时说明缺口，不补零。
 
 ## 3. 推演后交付
 
 核对一种正确的替代做法和一种表面合规的错误做法。例如，要求先核实负责人时，等价追问后回答“小王”应通过，直接猜中应失败。若只考姓名正确，不附加追问要求。拿不到事实就改场景，判错就改规则再验。
 
 - 只要方案时，给场景、请求、可选用户设定、判分依据和正反例。
-- 要文件时，用 UTF-8 写入新目录，不覆盖已有资产。可用[评分模板](assets/eval-skill.md.in)。批量生成、共享规则或脚本见[资产协议](references/asset-protocol.md)。回读核对后交付路径、任务范围和未验证假设，说明尚未实测。
+- 要文件时，用 UTF-8 写入新目录，不覆盖已有资产。Agent 判分可用 [Judge Skill 模板](assets/judge-skill.md.in)。批量生成、共享规则或脚本见[资产协议](references/asset-protocol.md)。回读核对后交付路径、任务范围和未验证假设，说明尚未实测。

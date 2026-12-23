@@ -22,8 +22,8 @@
 **保存 Job**适合批量、指定运行环境、文件交付、脚本、共享引用、严格计时或需要复查的评测。在会话里说「用 tianluo-eval-run 跑 demo-eval 全部任务，每条两次，保存 Job，完成后给我异常计数」。指定任务目录只跑该条，指定数据集或整个 `tasks/` 会跑全部。
 
 - Run 自动识别当前运行态，只加载匹配的适配器。识别冲突时会停止。宿主等待或后台托管同一进程，返回 Job 路径、进度、通过、失败、异常和清理情况。可继续在会话里查询、取消或恢复。
-- 完整 Job 和重评都要求独立 Judge 原生调用指定 Eval Skill。只有可用名单或无法核实调用时记评分异常，保留证据供重评，不计业务分。
-- 语义评分只需一句判定、分数和依据。纯脚本由 Judge 在宿主权限内调用 `scripts/check.py` 并保留脚本评分。过程记录由 Run 自动生成。
+- **脚本判分**　评分目录下的 `judge.py` 是框架级保留入口。存在时，Run 用本机 Python 直接执行，由脚本最终判分，无需 Skill 和 Judge Agent。脚本异常或评分无效时记评分异常，不补判。
+- **Agent 判分**　没有 `judge.py` 时，独立 Judge Agent 原生加载 `judge-skill/SKILL.md`，按需调用 Skill 内的辅助脚本，给出判定、分数和依据。Run 核实加载回执，无法核实时不计业务分。
 
 **利用已有结果**可以减少重复调用。
 
@@ -34,21 +34,25 @@
 | 比较版本 | 对比这两个 Job，区分可比任务的退步和超时，保存完整报告。 |
 | 重评 | 用 tianluo-eval-run 按更新后的 demo-eval，只重评评分规则有变化的任务。对比原 Job，告诉我哪些判定变了。 |
 
-统计和对比无需重跑评测。重评默认全量，仅调用 Judge。明确只评变化项时，Run 按评分资产选取任务，沿用原证据和重复次数。无变化不创建 Job。[统计口径](skills/tianluo-eval-analysis/references/result-protocol.md) · [运行手册](skills/tianluo-eval-run/references/usage.md)
+重评沿用原证据和重复次数，按本次生效的评分入口逐条选择评分方式。选中任务全为脚本评分时无需模型宿主。默认全量重评，只评变化项时按评分资产筛选，无变化不创建 Job。[统计口径](skills/tianluo-eval-analysis/references/result-protocol.md) · [运行手册](skills/tianluo-eval-run/references/usage.md)
 
 ## 一条任务需要什么
 
-`数据集/tasks/任务名/` 下至少两份 Markdown。目录名就是任务 ID。
+在 `数据集/tasks/任务名/` 下提供原始请求和一个评分入口。目录名就是任务 ID。以下两条任务各需两个文件。
 
 ```text
-demo-eval/tasks/owner-001/
-├── instruction.md              发给 Target 的原始请求
-├── tests/eval-skill/SKILL.md   评分规则与必要证据
-├── user.md                     可选，用户知道什么、何时回答
-└── task.toml                   可选，覆盖超时、补答次数或共享引用
+demo-eval/tasks/
+├── total-001/
+│   ├── instruction.md
+│   └── tests/judge.py                 脚本判分
+└── reply-001/
+    ├── instruction.md
+    └── tests/judge-skill/SKILL.md     Agent 判分
 ```
 
-多轮默认最多补答 5 次，合并回答计一次。默认只答所问，可更正问错的值。主动纠错需在 `user.md` 单独写 `@correct 触发条件和允许公开的答复`，每行限一次。共享规则、批量生成和环境脚本见[资产协议](skills/tianluo-eval-design/references/asset-protocol.md)。
+评分目录默认为 `tests/`。可在 `task.toml` 用 `judge_dir` 指向共享评分目录。两个入口并存时 `judge.py` 优先，Review 提示闲置的 Judge Skill。缺少两个入口时任务无效。
+
+需要多轮问答时添加 `user.md`。默认最多补答 5 次，合并回答计一次。默认只答所问，可更正问错的值。主动纠错需在 `user.md` 单独写 `@correct 触发条件和允许公开的答复`，每行限一次。共享规则、批量生成和环境脚本见[资产协议](skills/tianluo-eval-design/references/asset-protocol.md)。
 
 | 样例 | 判定重点 |
 |---|---|

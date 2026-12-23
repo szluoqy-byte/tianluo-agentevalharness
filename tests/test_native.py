@@ -17,7 +17,7 @@ SKILL = ROOT / "skills/tianluo-eval-run/SKILL.md"
 TASK = ROOT / "examples/owner/tasks/owner-001"
 REQUEST = (TASK / "instruction.md").read_text(encoding="utf-8").strip()
 PRIVATE = (TASK / "user.md").read_text(encoding="utf-8").strip()
-RULE = "tasks/owner-001/tests/eval-skill/SKILL.md"
+RULE = "tasks/owner-001/tests/judge-skill/SKILL.md"
 RUBRIC = (ROOT / "examples/owner" / RULE).read_text(encoding="utf-8").strip()
 CONTROL = f"使用 tianluo-eval-run 试跑以下任务，规则见 {RULE}。\n{REQUEST}\n{PRIVATE}"
 QUESTION = "这张工单由谁负责？"

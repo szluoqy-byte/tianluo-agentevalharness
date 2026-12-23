@@ -1,5 +1,5 @@
 ---
-name: {{eval_name}}
+name: {{judge_skill_name}}
 description: 根据公开问答或归档证据核验本次任务。
 ---
 

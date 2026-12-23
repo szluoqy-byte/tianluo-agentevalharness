@@ -9,9 +9,11 @@ description: 运行前只读审查天罗任务草案、评测集、tasks 目录�
 
 ## 1. 确认范围和实际入口
 
-草案直接推演。单条纯对话读 `instruction.md`、可选 `user.md` 和 `tests/eval-skill/SKILL.md`。有 `task.toml` 时以显式 `eval_skill` 为准，不回退。
+草案直接推演。单条纯对话读 `instruction.md`、可选 `user.md` 和 `tests/judge-skill/SKILL.md`。评分目录默认为 `tests/`，有 `task.toml` 时以显式 `judge_dir` 为准，不回退。
 
 多条任务或涉及配置、脚本、共享引用时，由你用 Python 3.11+ 调用本 Skill 的 `scripts/validate.py 路径`。默认返回全量计数和最多 5 条问题。出现 `issues_omitted` 或需核对逐条入口时加 `--details`，大批量先在本地筛选。退出码 1 时保留诊断，继续审阅安全可读部分。脚本不可用时说明未检查项。
+
+核对 `script` 和 `judge` 计数，明细见 `judge_dir`、`judge_entry` 和 `grading_mode`。评分目录下的 `judge.py` 拥有最终判分权。两个入口并存时提示 `judge-skill/` 被忽略。若脚本只做取证，建议移到 `judge-skill/scripts/`，在规则里写明 Judge Agent 的调用条件。
 
 ## 2. 推演能否完成
 

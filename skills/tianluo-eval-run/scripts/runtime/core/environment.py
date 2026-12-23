@@ -1,4 +1,4 @@
-"""Business scripts run only from the job snapshot, never via a shell string."""
+"""Local scripts use an argument vector, a filtered environment and an exit receipt."""
 
 import asyncio
 import os
@@ -76,8 +76,7 @@ async def script(trial, phase):
 async def _run(trial, phase, source, folder, stage):
     cwd = trial.cwd("target")
     cwd.mkdir(parents=True, exist_ok=True)
-    env = {
-        **os.environ,
+    variables = {
         "TL_JOB_ID": trial.job.name,
         "TL_TASK_ID": trial.task.task_id,
         "TL_TRIAL_ID": trial.id,
@@ -85,44 +84,68 @@ async def _run(trial, phase, source, folder, stage):
         "TL_WORK_DIR": str(cwd),
         "TL_OUTPUT_DIR": str(folder),
     }
+    command = script_command(source)
+    with (folder / f"{phase}.log").open("ab") as log:
+        trial.save(stage)
+        return await run_local(
+            command, cwd, log, folder / f"{phase}.json", variables=variables,
+            timeout=trial.task.environment_timeout,
+            check_cancel=trial.check_cancel if phase == "prepare" else None,
+        )
+
+
+async def run_local(command, cwd, log, receipt, *, variables=None, timeout=None,
+                    check_cancel=None, run_id=None):
+    """Supervise prepare, cleanup and judge.py without exposing adapter secrets."""
+    env = {**os.environ, **(variables or {})}
     env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     for spec in catalog().values():
         for key in spec.secrets:
             env.pop(key, None)
-    command = script_command(source)
+
     start = monotonic()
-    with (folder / f"{phase}.log").open("ab") as log:
-        trial.save(stage)
+
+    def record(code):
+        data = {"exit_code": code, "duration_sec": monotonic() - start}
+        if run_id is not None:
+            data["run_id"] = run_id
+        write(receipt, data)
+
+    # Cancellation during process creation must not orphan a newly started script.
+    launch = asyncio.create_task(asyncio.create_subprocess_exec(
+        *command, cwd=cwd, env=env, stdout=log, stderr=log, **detached(),
+        stdin=asyncio.subprocess.DEVNULL,
+    ))
+
+    async def finish():
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                cwd=cwd,
-                env=env,
-                stdout=log,
-                stderr=log,
-                **detached(),
-                stdin=asyncio.subprocess.DEVNULL,
-            )
+            proc = await launch
         except OSError:
-            write(folder / f"{phase}.json", {"exit_code": 127, "duration_sec": monotonic() - start})
+            record(127)
             raise
+        if proc.returncode is None:
+            try:
+                await asyncio.to_thread(stop_tree, proc.pid, force=True)
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as exc:
+                if proc.returncode is None:
+                    raise RecoveryRequired("无法确认脚本及其子进程停止，请核实后恢复") from exc
+        record(proc.returncode)
+
+    try:
+        proc = await asyncio.shield(launch)
+        async with asyncio.timeout(timeout):
+            waiter = asyncio.create_task(proc.wait())
+            while not waiter.done():
+                if check_cancel:
+                    check_cancel()
+                await asyncio.wait([waiter], timeout=0.1)
+            return waiter.result()
+    finally:
+        # The scoring deadline can expire while a user cancellation is stopping the tree.
+        stopping = asyncio.create_task(finish())
         try:
-            async with asyncio.timeout(trial.task.environment_timeout):
-                waiter = asyncio.create_task(proc.wait())
-                while not waiter.done():
-                    if phase == "prepare":
-                        trial.check_cancel()
-                    await asyncio.wait([waiter], timeout=0.1)
-        finally:
-            if proc.returncode is None:
-                try:
-                    await asyncio.to_thread(stop_tree, proc.pid, force=True)
-                    await asyncio.wait_for(proc.wait(), timeout=5)
-                except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as exc:
-                    if proc.returncode is None:
-                        raise RecoveryRequired("无法确认环境脚本及其子进程停止，请核实后恢复") from exc
-            write(
-                folder / f"{phase}.json",
-                {"exit_code": proc.returncode, "duration_sec": monotonic() - start},
-            )
-    return proc.returncode
+            await asyncio.shield(stopping)
+        except asyncio.CancelledError:
+            await stopping
+            raise
