@@ -26,25 +26,27 @@ def inspect_job(job):
 
 
 def initialize(args):
-    parent = None
+    parent = originals = None
+    changed = getattr(args, "changed", False)
     if args.command == "rejudge":
+        if changed and not args.tasks:
+            raise ValueError("--changed 需要用 --tasks 指定更新后的任务集")
         parent = args.job.resolve(strict=True)
         status, previous = inspect_job(parent)
         if status["state"] not in FINAL:
             raise ValueError("历史重评要求原 Job 已结束")
         args.repeat = previous["repeat"]
+        originals = {item["task_id"]: item for item in previous["tasks"]}
         args.tasks = args.tasks or parent / "snapshot"
         args.workspace = args.workspace or Path(previous["workspace"])
     workspace = args.workspace.resolve(strict=True)
     if not workspace.is_dir() or is_link(workspace / "jobs"):
         raise ValueError("workspace 必须是目录，jobs 不能是链接")
     job = workspace / "jobs" / str(uuid.uuid4())
-    tasks = snapshot_tasks(args.tasks, job / "snapshot")
+    tasks = snapshot_tasks(args.tasks, job / "snapshot", previous=originals, changed=changed)
+    if not tasks:
+        return None
     try:
-        if parent:
-            originals = {item["task_id"]: item["input_hash"] for item in previous["tasks"]}
-            if {task.task_id for task in tasks} != originals.keys():
-                raise ValueError("重评要求完整保留原 Task ID 集合")
         adapter = bind(workspace)
     except BaseException:
         shutil.rmtree(job / "snapshot", ignore_errors=True)
@@ -65,13 +67,13 @@ def initialize(args):
         "model": adapter.configured_model,
         "created_at": now(),
         "tasks": [
-            {"task_id": t.task_id, "input_hash": originals[t.task_id] if parent else t.input_hash,
+            {"task_id": t.task_id, "input_hash": originals[t.task_id]["input_hash"] if parent else t.input_hash,
              "eval_hash": t.eval_hash}
             for t in tasks
         ],
     }
     if parent:
-        plan.update(parent_job=str(parent), parent_job_id=parent.name)
+        plan.update(parent_job=str(parent), parent_job_id=parent.name, parent_planned=len(originals) * args.repeat)
     write(job / "manifest.json", plan)
     return job, plan, tasks, adapter
 
@@ -80,7 +82,10 @@ def execute(args):
     if args.command == "resume":
         job = args.job.resolve(strict=True)
     else:
-        job, plan, tasks, adapter = initialize(args)
+        initialized = initialize(args)
+        if initialized is None:
+            return None, {"state": "NO_CHANGES", "planned": 0}
+        job, plan, tasks, adapter = initialized
     with writer(job):
         if args.command == "resume":
             status, plan = inspect_job(job)

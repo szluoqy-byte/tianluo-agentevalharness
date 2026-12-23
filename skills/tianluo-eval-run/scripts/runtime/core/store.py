@@ -120,8 +120,7 @@ def copy_files(source: Path, dest: Path, *, artifacts=False) -> list[str]:
     excluded = set()
     if artifacts:
         excluded.add(".git")
-        for spec in catalog().values():
-            excluded.update((spec.private_dir.casefold(), spec.install_dir.casefold()))
+        excluded.update(spec.private_dir.casefold() for spec in catalog().values())
 
     def fail(error):
         # An unreadable directory cannot be treated as an empty delivery.

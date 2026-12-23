@@ -21,9 +21,9 @@ class DemoAdapter(CLIAdapter):
 ## 声明与发现
 
 - 每个文件只有一个带 `type` 的顶层 `*Adapter` 类。ID 与文件名去掉 `.py` 后一致，用小写字母开头，可含数字和下划线。模块说明首行用作标题，正文写认证、使用方式、权限和限制。
-- 类属性直接写字面量。Run 和安装器只读本目录的普通文件，不递归，不执行声明。实际运行时才导入匹配的模块。不要从任务、工作目录或环境变量加载适配器代码。
+- 类属性直接写字面量。Run 仅读取本目录的普通文件，不递归，不执行声明。实际运行时才导入匹配的模块。不要从任务、工作目录或环境变量加载适配器代码。
 - `signals` 中任一条件成立即匹配。变量名表示非空，`名称=值` 表示精确匹配。多种运行态同时匹配会停止。恢复时只认原 ID 和实例。
-- `private_dir` 指定私有目录，归档时排除。默认安装到该目录下的 `skills/`。用 `install_dir = "."` 可改为项目根目录下的 `skills/`。
+- `private_dir` 指定私有目录，归档时排除。Judge 默认在其工作目录的 `<private_dir>/skills/` 中暂存本次评分规则。
 - `secrets` 可选，只列变量名。环境脚本不继承这些变量。共享工作区需要逐条执行时声明 `serial = True`，默认支持并发。
 
 ## 实现会话
@@ -35,6 +35,6 @@ CLI 可继承 [CLIAdapter](../scripts/runtime/adapters/cli/__init__.py)，实现
 - `connect(workspace)` 返回带 `runtime_version`、`configured_model` 和 `instance_id` 的实例。实例标识用于恢复校验，不能包含明文凭据。
 - `submit(meta, folder, text)` 提交一次并保存原文及回执。`confirm(meta, folder)` 核对会话和轮次，不能确认时抛出 `RecoveryRequired`，禁止重发。
 - 异步 `wait(meta, folder, check_cancel)` 响应取消，返回本轮终态 `Event`。异步 `stop(meta, folder)` 确认停止。禁止代批权限或把工具请求发给模拟用户。
-- `skill_directory(workspace, name)` 返回评分规则的暂存位置。`verify_skill(meta, folder, name)` 核对本次会话的加载证据。`export(meta, dest)` 保存会话并返回 `SessionExport`。
+- `skill_directory(workspace, name)` 返回评分规则的暂存位置。`verify_skill(meta, folder, name)` 核对本次会话指定 Skill 的调用和成功回执。有路径回执时匹配快照，只有可用名单时返回 `False`。`export(meta, dest)` 保存会话并返回 `SessionExport`。
 
-用 `python3.11 scripts/run.py adapters demo` 核对说明。安装到临时项目，检查一次新建、续聊、权限拒绝、中断恢复和重评。适配器负责宿主交互，评分规则由任务的 Eval Skill 定义。
+用 `python3.11 scripts/run.py adapters demo` 核对说明。在临时项目检查一次新建、续聊、权限拒绝、中断恢复和重评。适配器负责宿主交互，评分规则由任务的 Eval Skill 定义。

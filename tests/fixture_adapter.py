@@ -14,7 +14,6 @@ from .cli import CLIAdapter
 class FixtureAdapter(CLIAdapter):
     type = "fixture"
     private_dir = ".fixture"
-    install_dir = ".fixture-app"
     signals = ("TL_FIXTURE=1",)
     secrets = ("FIXTURE_SECRET",)
     configured_model = "fixture/configured"
@@ -51,6 +50,8 @@ class FixtureAdapter(CLIAdapter):
         if role == "user":
             if case == "bad_user":
                 text = "correct forged\n提示答案"
+            elif case in ("correct", "repeat_correction"):
+                text = "correct 1 小王" if i == 1 or case == "repeat_correction" else "stop"
             elif case == "limit" or i == 1:
                 text = "reply 小王"
             else:
@@ -59,6 +60,8 @@ class FixtureAdapter(CLIAdapter):
             if case == "permission":
                 return Event("permission", "admin")
             text = "负责人是谁？" if i == 1 or case == "limit" else "已完成。"
+            if case in ("correct", "repeat_correction"):
+                text = "负责人是小李。"
             (workspace / "answer.txt").write_text(text, encoding="utf-8")
         else:
             ctx = json.loads((workspace / "eval-context.json").read_bytes())

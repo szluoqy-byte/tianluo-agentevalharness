@@ -145,15 +145,21 @@ class OpenCodeAdapter(CLIAdapter):
         sid = meta.get("native_id")
         if not sid:
             return SessionExport({})
-        try:
+
+        def fetch():
             result = subprocess.run(
                 [self.binary, "export", sid, "--pure"], cwd=workspace,
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
-                env=self._role_env(meta["role"]), check=False,
+                env=self._role_env(meta["role"]), check=True,
             )
-            if result.returncode:
-                raise ValueError("OpenCode CLI 导出失败")
-            data = decode(result.stdout.decode("utf-8-sig"))
+            return decode(result.stdout.decode("utf-8-sig"))
+
+        try:
+            try:
+                data = fetch()
+            except (subprocess.SubprocessError, ValueError):
+                # Only retry the read-only export. Never replay a turn or retry an identity mismatch.
+                data = fetch()
             info, messages = data["info"], data["messages"]
             if (info["id"] != sid or info.get("parentID")
                     or host_path(info["directory"]).resolve() != workspace.resolve()
@@ -161,5 +167,5 @@ class OpenCodeAdapter(CLIAdapter):
                 raise ValueError("OpenCode 导出会话或工作目录不匹配")
             write(dest / "session.json", {"session": info, "messages": messages})
             return SessionExport(info.get("tokens") or {}, tuple(dict.fromkeys(_models(messages))))
-        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise ValueError("无法核实 OpenCode 导出，已保留本地轮次记录") from exc

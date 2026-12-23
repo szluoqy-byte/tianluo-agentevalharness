@@ -45,16 +45,12 @@ class Spec:
     signals: tuple[str, ...]
     secrets: tuple[str, ...] = ()
     serial: bool = False
-    install_dir: str = ""
 
     def __post_init__(self):
         if not self.guide or not isinstance(self.serial, bool):
             raise ValueError("须有模块使用说明，serial 须为布尔值")
-        for directory in (self.private_dir, self.install_dir):
-            if directory != "." and not re.fullmatch(r"\.[a-zA-Z0-9_-]+", directory):
-                raise ValueError("目录须为单层隐藏目录名")
-        if self.private_dir == ".":
-            raise ValueError("私有目录不能是项目根目录")
+        if not re.fullmatch(r"\.[a-zA-Z0-9_-]+", self.private_dir):
+            raise ValueError("私有目录须为单层隐藏目录名")
         if not isinstance(self.signals, tuple) or not self.signals or not isinstance(self.secrets, tuple):
             raise ValueError("signals 和 secrets 须为元组，signals 不能为空")
         if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(=.+)?", s) for s in self.signals):
@@ -102,8 +98,7 @@ def catalog():
                         or key in specs or path.with_suffix("").is_dir()):
                     raise ValueError("type 必须与唯一的文件名一致")
                 values = {k: ast.literal_eval(fields[k]) for k in
-                          ("private_dir", "signals", "secrets", "serial", "install_dir") if k in fields}
-                values.setdefault("install_dir", values["private_dir"])
+                          ("private_dir", "signals", "secrets", "serial") if k in fields}
                 specs[key] = Spec(node.name, ast.get_docstring(tree) or "", **values)
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f"{path.name} 适配器声明无效：{exc}") from exc

@@ -8,6 +8,9 @@ import os
 import sys
 from pathlib import Path
 
+if sys.flags.safe_path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from runtime.adapters import catalog
 from runtime.core.job import FINAL, execute, inspect_job
 from runtime.core.store import now, read, write, writer
@@ -48,6 +51,8 @@ def parse():
             sub.add_argument("--judge-timeout", type=seconds)
         if action == "start":
             sub.add_argument("--repeat", type=positive, default=1)
+        if action == "rejudge":
+            sub.add_argument("--changed", action="store_true", help="只重评 --tasks 中评分资产有变化的任务")
     return parser.parse_args()
 
 
@@ -60,8 +65,7 @@ def main(args):
             if not args.name or name == args.name:
                 active = " [匹配]" if spec.matches() else ""
                 serial = "  串行" if spec.serial else ""
-                print(f"{name}{active}  {spec.title}  {', '.join(spec.signals)}  "
-                      f"{Path(spec.install_dir, 'skills').as_posix()}/{serial}")
+                print(f"{name}{active}  {spec.title}  {', '.join(spec.signals)}{serial}")
                 if args.name:
                     print(spec.guide.partition("\n")[2].strip())
         return 0
@@ -83,7 +87,7 @@ def main(args):
                             status["message"] = "执行进程已退出，请核查后执行 resume"
                 except RuntimeError:
                     pass  # The current writer owns the lock.
-    print(json.dumps({"job_dir": str(job), **status}, ensure_ascii=False))
+    print(json.dumps({"job_dir": str(job) if job else None, **status}, ensure_ascii=False, separators=(",", ":")))
     return int(status["state"] == "RECOVERY_REQUIRED" and args.command != "status")
 
 

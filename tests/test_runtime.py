@@ -114,6 +114,21 @@ class Runtime(unittest.TestCase):
         self.assertEqual(result(job)["outcome"], "INSUFFICIENT_EVIDENCE")
         self.assertEqual(self.events(), events)
 
+    def test_rejudge_only_forwards_consistent_original_conversations(self):
+        parent = self.start("--repeat", "4", tasks=ROOT / "examples/owner")
+        for i, key in enumerate(("first", "last", "missing"), 1):
+            path = parent / f"trials/owner-001/trial-{i:03d}/target/conversation.json"
+            data = read(path)
+            if key == "missing":
+                data["messages"].pop()
+            else:
+                data["messages"][0 if key == "first" else -1]["text"] = "别的试次"
+            path.write_text(json.dumps(data), encoding="utf-8")
+        before = len(self.events())
+        report = self.call("rejudge", "--job", parent)
+        self.assertEqual(report["result_counts"], {"INSUFFICIENT_EVIDENCE": 3, "pass": 1})
+        self.assertEqual([e["role"] for e in self.events()[before:] if e["kind"] == "open"], ["judge"])
+
     def test_concurrency_and_completion_barrier(self):
         large = os.environ.get("TL_LARGE_TESTS") == "1"
         count, targets, judges = (100, 10, 5) if large else (3, 2, 1)
@@ -149,6 +164,11 @@ class Runtime(unittest.TestCase):
             self.assertEqual(len(conversation["messages"]), 2 + 2 * replies)
             self.assertEqual(conversation["messages"][-1]["role"], "target")
             self.assertEqual(conversation["messages"][2]["text"], "小王")
+            first = (trial / "user/session/turn-001/prompt.txt").read_text(encoding="utf-8")
+            self.assertEqual(len(json.loads(first.splitlines()[-1])["messages"]), 2)
+            later = (trial / "user/session/turn-002/prompt.txt").read_text(encoding="utf-8")
+            self.assertEqual(json.loads(later.splitlines()[-1]), {"messages": [
+                {"role": "target", "text": conversation["messages"][3]["text"]}]})
             self.assertFalse((trial / "work/target/user.md").exists())
             self.assertFalse((trial / "work/judge/output/reward.json").exists())
             score = result(job, "ticket-001")
@@ -158,6 +178,23 @@ class Runtime(unittest.TestCase):
         self.assertEqual(sum(e["kind"] == "open" for e in events), 6)
         first = next(e for e in events if e["kind"] == "submit")
         self.assertEqual(first["prompt"], (dataset / "tasks/ticket-001/instruction.md").read_text(encoding="utf-8-sig"))
+
+    def test_corrections_are_explicit_private_and_single_use(self):
+        profile = self.asset / "user.md"
+        profile.write_text("不主动纠正。", encoding="utf-8")
+        denied = self.start(case="correct")
+        self.assertEqual(result(denied)["outcome"], "EXECUTION_ERROR")
+        self.assertEqual(result(denied)["reply_count"], 0)
+        profile.write_text("只答追问。\n@correct 负责人说成小李时，更正为小王。\n", encoding="utf-8")
+        for case, expected in [("correct", "COMPLETED"), ("repeat_correction", "EXECUTION_ERROR")]:
+            job = self.start(case=case)
+            trial = job / "trials/total-001/trial-001"
+            self.assertEqual(result(job)["outcome"], expected)
+            self.assertEqual(read(trial / "checkpoint.json")["remaining_corrections"], [])
+            convo = read(trial / "target/conversation.json")
+            self.assertEqual(convo["reply_count"], 1)
+            self.assertEqual(convo["messages"][2]["text"], "小王")
+            self.assertNotIn("更正为", str(convo))
 
     def test_judge_reply_requires_evidence_and_verified_skill(self):
         for case in ("unloaded", "bad", "missing"):
@@ -195,14 +232,50 @@ class Runtime(unittest.TestCase):
         path = job / "trials/total-001/trial-003/work/judge/input/instruction.md"
         self.assertNotIn("新题", path.read_text(encoding="utf-8-sig"))
 
+    def test_changed_rejudge_freezes_only_changed_rules_and_resumes_once(self):
+        other = self.asset.parent / "total-002"
+        shutil.copytree(self.asset, other)
+        parent = self.start("--repeat", "2")
+        before = len(self.events())
+        args = ("rejudge", "--job", parent, "--changed")
+        self.call(*args, expect=2)
+        self.call(*args, "--tasks", other, expect=2)
+        (self.asset / "instruction.md").write_text("修改题目不触发规则重评", encoding="utf-8")
+        del self.env["TL_FIXTURE"]
+        skipped = self.call(*args, "--tasks", self.tasks)
+        self.assertEqual(skipped, {"job_dir": None, "state": "NO_CHANGES", "planned": 0})
+        self.assertEqual(list(parent.parent.iterdir()), [parent])
+        self.env.update(TL_FIXTURE="1", FIX_CASE="blocked_judge")
+        rule = other / "tests/eval-skill/scripts/check.py"
+        with rule.open("a", encoding="utf-8") as f:
+            f.write("\n# update\n")
+        partial = self.call(*args, "--tasks", self.tasks, "--judge-concurrency", "1", expect=1)
+        child = Path(partial["job_dir"])
+        self.assertEqual((partial["planned"], partial["parent_planned"]), (2, 4))
+        self.assertFalse((child / "snapshot/tasks/total-001").exists())
+        self.assertTrue((child / "snapshot/tasks/total-002/tests/eval-skill/scripts/check.py").is_file())
+        self.env["FIX_CASE"] = ""
+        finished = self.call("resume", "--job", child)
+        self.assertEqual(finished["result_counts"], {"pass": 2})
+        opened = [e["role"] for e in self.events()[before:] if e["kind"] == "open"]
+        self.assertEqual(opened, ["judge", "judge"])
+        self.assertEqual(self.call("rejudge", "--job", child)["result_counts"], {"pass": 2})
+
+    def test_shared_grading_reference_changes_affect_all_consumers(self):
+        shutil.copytree(self.asset, self.asset.parent / "other")
+        parent = self.start()
+        references = self.tasks / "shared/references"
+        references.mkdir(parents=True)
+        (references / "rule.md").write_text("规则", encoding="utf-8")
+        changed = self.call("rejudge", "--job", parent, "--tasks", self.tasks, "--changed")
+        self.assertEqual(changed["result_counts"], {"pass": 2})
+
     def test_cli_privacy_and_snapshot(self):
         secret_names = {"FIXTURE_SECRET"}
-        excluded = {".git", ".fixture", ".FIXTURE-app"}
+        excluded = {".git", ".FIXTURE"}
         for spec in catalog().values():
             secret_names.update(spec.secrets)
             excluded.add(spec.private_dir)
-            if spec.install_dir != ".":
-                excluded.add(spec.install_dir)
         self.env.update(dict.fromkeys(secret_names, "not-for-scripts"))
         scripts = self.asset / "environment"
         scripts.mkdir()
@@ -334,21 +407,13 @@ class Runtime(unittest.TestCase):
 
     def test_standalone_without_analysis(self):
         shutil.rmtree(self.run.parent / "tianluo-eval-analysis")
+        self.env["PYTHONSAFEPATH"] = "1"
         job = self.start()
         self.assertEqual(read(job / "status.json")["state"], "FINISHED")
         self.assertEqual(result(job)["verdict"], "pass")
         self.assertFalse((job / "reports").exists())
 
-    def test_one_file_adds_installation_help_execution_and_recovery(self):
-        installer = self.root / "examples/install.py"
-        installer.parent.mkdir()
-        shutil.copy2(ROOT / "examples/install.py", installer)
-        project = self.root / "新项目"
-        project.mkdir()
-        args = [sys.executable, "-B", installer, "--adapter", "fixture", "--project", project, "--only", "run"]
-        for extra in ([], ["--check"]):
-            subprocess.run([*args, *extra], env=self.env, capture_output=True, check=True, timeout=10)
-        self.cli = project / ".fixture-app/skills/tianluo-eval-run/scripts/run.py"
+    def test_one_file_adds_help_execution_and_recovery(self):
         self.env["FIXTURE_SECRET"] = "private-value"
         help_text = subprocess.check_output(
             [sys.executable, "-B", self.cli, "adapters", "fixture"], env=self.env, encoding="utf-8",
@@ -364,6 +429,25 @@ class Runtime(unittest.TestCase):
         self.assertEqual(read(job / "manifest.json")["runtime_type"], "fixture")
         self.env["TL_FIXTURE"] = "1"
         self.assertEqual(self.call("rejudge", "--job", job)["result_counts"], {"pass": 1})
+
+    def test_each_adapter_can_load_without_other_drivers(self):
+        listing = subprocess.check_output([sys.executable, "-B", self.cli, "adapters"], env=self.env, encoding="utf-8")
+        self.assertEqual({line.split()[0] for line in listing.splitlines()}, {*catalog(), "fixture"})
+        for path in self.adapters.glob("*.py"):
+            if path.stem != "__init__":
+                path.unlink()
+        for name, spec in catalog().items():
+            source = ROOT / "skills/tianluo-eval-run/scripts/runtime/adapters" / f"{name}.py"
+            with self.subTest(adapter=name):
+                file = Path(shutil.copy2(source, self.adapters))
+                subprocess.run([
+                    sys.executable, "-B", "-c",
+                    ("from importlib import import_module\nimport sys\n"
+                     "driver = import_module('runtime.adapters.' + sys.argv[1])\n"
+                     "assert getattr(driver, sys.argv[2]).type == sys.argv[1]"),
+                    name, spec.driver,
+                ], cwd=self.cli.parent, env=self.env, check=True, timeout=10)
+                file.unlink()
 
     def test_run_ignores_packages_and_never_imports_unselected_drivers(self):
         plugin = self.adapters / "extra"

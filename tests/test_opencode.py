@@ -34,14 +34,16 @@ class OpenCodeProtocol(unittest.TestCase):
         return OpenCodeAdapter._result(self.path, self.meta, self.work, code)
 
     def test_text_replies_must_be_explicit_and_authorized(self):
-        self.assertEqual(decide("reply 小王", ""), "小王")
-        self.assertEqual(decide('reply　"c:\\测试 1" 和 {a}', ""), '"c:\\测试 1" 和 {a}')
-        self.assertIsNone(decide("stop", ""))
-        correct = "correct 可纠正\n小王"
-        self.assertEqual(decide(correct, "答错时可纠正"), "小王")
-        for invalid in (correct, "correct\n小王", "", "reply", "stop x", "reply 小王\nstop", "小王"):
+        self.assertEqual(decide("reply 小王"), "小王")
+        self.assertEqual(decide('reply　"c:\\测试 1" 和 {a}'), '"c:\\测试 1" 和 {a}')
+        self.assertIsNone(decide("stop"))
+        grants = ["1", "2"]
+        self.assertEqual(decide("correct 2 是 小王", grants), "是 小王")
+        self.assertEqual(grants, ["1"])
+        for invalid in ("correct 2 小王", "correct 不主动纠正\n小王", "correct\n小王",
+                        "", "reply", "stop x", "reply 小王\nstop", "小王"):
             with self.subTest(raw=invalid), self.assertRaises(ValueError):
-                decide(invalid, "")
+                decide(invalid, grants)
 
     def test_only_accept_final_step_for_this_session(self):
         start = {"type": "step_start"}
@@ -96,10 +98,8 @@ class NativeOpenCode(unittest.TestCase):
         with local_opencode() as (root, requests):
             work = root / "host project"
             work.mkdir()
-            subprocess.run(
-                [sys.executable, str(ROOT / "examples/install.py"), "--adapter", "opencode", "--project", str(work)],
-                check=True, capture_output=True, timeout=10,
-            )
+            skill = work / ".opencode/skills/tianluo-eval-run"
+            shutil.copytree(SCRIPTS.parent, skill)
             shutil.copytree(ROOT / "examples/ticket", work / "ticket")
             args = [shutil.which("opencode"), "run", "--pure", "--format", "json"]
             env = {k: v for k, v in os.environ.items() if not k.startswith("TL_")}
@@ -111,7 +111,6 @@ class NativeOpenCode(unittest.TestCase):
             events = [json.loads(row) for row in proc.stdout.splitlines() if row.startswith("{")]
             calls = [event["part"] for event in events if event["type"] == "tool_use"]
             self.assertEqual([call["tool"] for call in calls], ["skill", "bash"], proc.stdout[:900])
-            skill = work / ".opencode/skills/tianluo-eval-run"
             self.assertEqual(Path(calls[0]["state"]["metadata"]["dir"]).resolve(), skill.resolve())
             output = calls[1]["state"].get("output", "")
             self.assertIn("job_dir", output, output[:600])

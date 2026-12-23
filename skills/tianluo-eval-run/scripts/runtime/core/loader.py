@@ -285,13 +285,28 @@ def load_tasks(path: Path) -> list[Task]:
         raise ValueError(f"读取资产失败: {exc}") from exc
 
 
-def snapshot_tasks(path: Path, dest: Path) -> list[Task]:
+def snapshot_tasks(path: Path, dest: Path, *, previous=None, changed=False) -> list[Task]:
     """Copy to a new snapshot directory, verify bytes, and bind tasks to that copy."""
     try:
         planned, assets = _scan(path)
+        if previous is not None and {t.task_id for t in planned} != previous.keys():
+            raise ValueError("重评要求完整保留原 Task ID 集合")
         dest = Path(dest).resolve()
         if any(dest.is_relative_to(p.resolve()) for p in assets.dirs):
             raise ValueError(f"快照目标不能位于源资产内: {dest}")
+        if changed:
+            planned = [t for t in planned if t.eval_hash != previous[t.task_id]["eval_hash"]]
+            if not planned:
+                return []
+            selected = {t.task_id for t in planned}
+
+            def keep(item):
+                parts = item.relative_to(assets.root).parts
+                return len(parts) < 2 or parts[0] != "tasks" or parts[1] in selected
+
+            # A selective Job has a self-contained snapshot, also used for resume.
+            assets.dirs = {p: v for p, v in assets.dirs.items() if keep(p)}
+            assets.files = {p: v for p, v in assets.files.items() if keep(p)}
         dest.mkdir(parents=True)
         try:
             for folder in assets.dirs:

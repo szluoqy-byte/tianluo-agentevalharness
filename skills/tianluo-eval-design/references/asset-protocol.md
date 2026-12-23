@@ -11,6 +11,8 @@
 
 需要模拟用户时再写 `user.md`，空白文件非法。多轮默认最多补答 5 次，首条指令不计，合并答复或主动纠正各计一次。最后一次答复仍交给同一 Target。Job 中所有轮次共用执行超时。
 
+默认只回答实际追问。允许主动纠错时，另起一行写 `@correct 对方报错负责人时，提醒负责人是小王。`。每行授权一次，按出现顺序编号。模拟用户判断触发条件，Run 在完整 Job 中校验编号和剩余次数。只把公开答复交给 Target。
+
 目录名就是任务 ID。文件名和 ID 须兼容 [Windows 命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)，忽略大小写后仍唯一。避开设备名（包括 `NUL.txt`）、末尾空格或句点。
 
 ## 批量生成
@@ -34,7 +36,7 @@
 ]
 ```
 
-用 Python 3.11+ 运行本 Skill 内的脚本，输出目录必须尚不存在。支持 UTF-8、带 BOM 的 UTF-8 或 UTF-16。省略 `--input` 时读取标准输入。在 Windows PowerShell 中优先用文件传入中文。把 `$SkillDir` 或 `$SKILL_DIR` 设为当前 Skill 的安装目录。
+用 Python 3.11+ 运行本 Skill 内的脚本，输出目录必须尚不存在。支持 UTF-8、带 BOM 的 UTF-8 或 UTF-16。省略 `--input` 时读取标准输入。在 Windows PowerShell 中优先用文件传入中文。把 `$SkillDir` 或 `$SKILL_DIR` 设为本 Skill 的目录。
 
 ```powershell
 py -3 -X utf8 (Join-Path $SkillDir 'scripts\create.py') --input '.\cases.json' --out '.\新评测集'
@@ -61,12 +63,12 @@ cleanup = "../../shared/environment/scripts/cleanup.py"
 所有引用相对任务目录，不能越出数据集。建议用 `/`，反斜杠路径用 TOML 单引号。使用共享评估器时移除本次新建任务的闲置本地副本。任务文本支持 UTF-8（可带 BOM）和 LF、CRLF。快照按原始字节校验。
 
 - 环境脚本默认在 `environment/` 查找 `prepare` 和 `cleanup`，支持 `.py`、`.ps1`、`.sh`。同一阶段有多个候选时显式指定。跨平台优先用 Python。含中文的 PowerShell 5.1 脚本保存为带 BOM 的 UTF-8，Bash 脚本使用 LF。
-- 环境脚本在 Trial 工作目录运行，可使用 `TL_TASK_DIR`、`TL_WORK_DIR`、`TL_OUTPUT_DIR`、`TL_JOB_ID`、`TL_TASK_ID` 和 `TL_TRIAL_ID`。不依赖仓库、安装路径或其他 Skill。
+- 环境脚本在 Trial 工作目录运行，可使用 `TL_TASK_DIR`、`TL_WORK_DIR`、`TL_OUTPUT_DIR`、`TL_JOB_ID`、`TL_TASK_ID` 和 `TL_TRIAL_ID`。不依赖仓库或其他 Skill。
 - 评分脚本和参考材料优先放进评估器的 `scripts/` 和 `references/`。任务的 `solution/` 和数据集的 `shared/references/` 可通过 `eval-context.json` 的 `solution_path` 和 `shared_references_path` 读取。
 
 ## 需要脚本时
 
-由 Judge 加载 Eval Skill，按其中的说明在 CLI 中运行脚本，参数为本次 `eval-context.json` 路径。路径含空格时完整引用。
+由 Judge 用原生工具加载 Eval Skill，按其中的说明在宿主权限内运行脚本，参数为本次 `eval-context.json` 路径。路径含空格时完整引用。
 
 - **脚本直接给分**　使用保留入口 `scripts/check.py`。脚本向 `output_dir/reward.json` 写入 `verdict`（pass 或 fail）、`reward`（0 到 1）和非空 `reason`。必要证据采集失败时仅写 `{"insufficient":"具体缺口"}`。Judge 不补写或改分。
 - **脚本提取事实，Judge 判分**　取证脚本另取名，如 `scripts/extract.py`。写清事实与语义判断如何合成分数。Judge 直接回复结论，无需转抄脚本结果。

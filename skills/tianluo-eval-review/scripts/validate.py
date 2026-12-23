@@ -252,8 +252,23 @@ def main() -> int:
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description="只读校验天罗任务结构")
     parser.add_argument("path", type=Path, help="Dataset、tasks 或单个 Task 目录")
-    result = review(parser.parse_args().path)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    parser.add_argument("--details", action="store_true", help="返回全部任务路径和问题")
+    args = parser.parse_args()
+    result = review(args.path)
+    if not args.details:
+        tasks = result.pop("tasks")
+        issues = result["issues"]
+        errors = sum(i["severity"] == "error" for i in issues)
+        result.update(
+            multi_turn=sum(bool(t["user_simulation"]) for t in tasks),
+            prepare=sum("prepare" in t for t in tasks),
+            cleanup=sum("cleanup" in t for t in tasks),
+            errors=errors, warnings=len(issues) - errors,
+        )
+        if len(issues) > 5:
+            result["issues"] = sorted(issues, key=lambda i: i["severity"])[:5]
+            result["issues_omitted"] = len(issues) - 5
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return 0 if result["ok"] else 1
 
 

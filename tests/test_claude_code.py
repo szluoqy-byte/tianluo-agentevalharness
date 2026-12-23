@@ -251,20 +251,8 @@ class ClaudeIntegration(unittest.TestCase):
             work = root / "project with spaces"
             work.mkdir()
             shutil.copytree(ROOT / "examples/ticket", work / "ticket")
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    str(ROOT / "examples/install.py"),
-                    "--adapter", "claude_code",
-                    "--project",
-                    str(work),
-                ],
-                cwd=work,
-                capture_output=True,
-                check=True,
-                timeout=10,
-            )
+            skill = work / ".claude/skills/tianluo-eval-run"
+            shutil.copytree(SCRIPTS.parent, skill)
             self.assertFalse(any(name.startswith("TL_") for name in os.environ))
             args = [
                 host,
@@ -287,7 +275,6 @@ class ClaudeIntegration(unittest.TestCase):
             host_log.write_text(proc.stdout, encoding="utf-8")
             rows = list(map(json.loads, proc.stdout.splitlines()))
             (controller,) = [r["session_id"] for r in rows if r.get("subtype") == "init"]
-            skill = work / ".claude/skills/tianluo-eval-run"
             self.assertTrue(ClaudeCodeAdapter._loaded(host_log, controller, skill.name, skill))
             (receipt,) = [
                 r["tool_use_result"]["stdout"]

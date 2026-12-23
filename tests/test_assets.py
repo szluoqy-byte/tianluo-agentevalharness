@@ -41,7 +41,7 @@ class AssetContractTests(unittest.TestCase):
         return result.stdout
 
     def review(self, path, code=0):
-        return json.loads(self.run_cli(self.reviewer, path, code=code))
+        return json.loads(self.run_cli(self.reviewer, path, "--details", code=code))
 
     def assert_invalid(self, dataset=None):
         base = dataset or self.dataset
@@ -372,6 +372,21 @@ class AssetContractTests(unittest.TestCase):
         tasks = snapshot_tasks(self.dataset, self.work / "snapshot")
         self.assertEqual(count, len({task.task_id for task in tasks}))
 
+    def test_review_summary_is_bounded_but_still_checks_every_task(self):
+        folder = self.ticket()
+        for n in range(2, 9):
+            shutil.copytree(folder, folder.parent / f"ticket-{n:03d}")
+        summary = json.loads(self.run_cli(self.reviewer, self.dataset))
+        self.assertEqual(summary["multi_turn"], 8)
+        self.assertNotIn("tasks", summary)
+        for task in folder.parent.iterdir():
+            (task / "instruction.md").unlink()
+        summary = json.loads(self.run_cli(self.reviewer, self.dataset, code=1))
+        self.assertFalse(summary["ok"])
+        self.assertEqual((summary["errors"], summary["issues_omitted"]), (8, 3))
+        self.assertEqual(len(summary["issues"]), 5)
+        self.assertEqual(len(self.review(self.dataset, code=1)["issues"]), 8)
+
     def test_single_script_grade_repeatable(self):
         (task,) = load_tasks(ROOT / "examples/single")
         script = task.eval_skill / "scripts/check.py"
@@ -396,6 +411,42 @@ class AssetContractTests(unittest.TestCase):
                 "pass" if index < 2 else "fail",
                 json.loads((output / "reward.json").read_text(encoding="utf-8"))["verdict"],
             )
+
+    def test_bom_and_windows_newlines_in_judge_inputs(self):
+        work = self.work / "Judge 文档"
+        work.mkdir()
+        context = work / "eval-context.json"
+        answer = work / "response.json"
+        index = work / "evidence.json"
+        files = {
+            answer: {"text": "42"},
+            index: {"ready": True, "unavailable": []},
+            context: {
+                "output_dir": str(work), "response_path": str(answer),
+                "evidence_index_path": str(index), "artifacts_path": str(work),
+            },
+        }
+        for path, obj in files.items():
+            path.write_text(
+                json.dumps(obj, ensure_ascii=False, indent=2),
+                encoding="utf-16" if path == context else "utf-8-sig", newline="\r\n",
+            )
+        notice = "您好，订单 A102 取货时间由 14:00 改为 16:00。"
+        (work / "notice.txt").write_text(notice + "\n", encoding="utf-8-sig", newline="\r\n")
+        for sample, name in (("single", "check"), ("hybrid", "extract")):
+            sample_dir = ROOT / "examples" / sample
+            (script,) = sample_dir.glob(f"tasks/*/tests/eval-skill/scripts/{name}.py")
+            result = subprocess.run(
+                [sys.executable, "-B", script, context], cwd=work, timeout=10,
+                env={**os.environ, "PYTHONIOENCODING": "cp936"},
+                capture_output=True, encoding="utf-8", check=True,
+            )
+            if sample == "hybrid":
+                self.assertEqual(json.loads(result.stdout)["text"], notice)
+        reward = json.loads((work / "reward.json").read_text(encoding="utf-8"))
+        self.assertEqual(reward["reward"], 1)
+        checks = json.loads((work / "notice-checks.json").read_text(encoding="utf-8"))
+        self.assertTrue(all(checks["checks"].values()))
 
 
 if __name__ == "__main__":

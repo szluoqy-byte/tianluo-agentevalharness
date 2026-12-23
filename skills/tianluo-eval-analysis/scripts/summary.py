@@ -84,6 +84,8 @@ def summarize(job):
             "coverage": ratio(evidence["sufficient"], n),
             **{k: evidence[k] for k in ("sufficient", "insufficient", "unknown")},
         }
+        if "parent_planned" in result:
+            result["rejudge"].update(selected=n, parent_planned=result.pop("parent_planned"))
     return result
 
 
@@ -117,13 +119,21 @@ def compare(old, new):
         return {(r["task_id"], r["repeat_index"]): r for r in job["trials"]}
 
     before, after = index(old), index(new)
+    forward = new["mode"] == "rejudge" and new["parent_job_id"] == old["job_id"]
+    reverse = old["mode"] == "rejudge" and old["parent_job_id"] == new["job_id"]
+    scoped = before.keys() != after.keys() and any(
+        job.get("rejudge", {}).get("parent_planned", 0) > job["planned"] for job in (old, new)
+    )
     pairs = []
     rejected, transitions = Counter(), Counter()
+    rule_transitions, rule_diffs = Counter(), []
     old_pass = new_pass = 0
     diffs = []
     for task, number in sorted(before.keys() | after.keys()):
         a, b = before.get((task, number)), after.get((task, number))
         reason = exclusion(a, b, old["tasks"], new["tasks"])
+        if scoped and ((forward and b is None) or (reverse and a is None)):
+            reason = "not_selected"
         pair = {
             "task_id": task,
             "repeat_index": number,
@@ -135,6 +145,9 @@ def compare(old, new):
         }
         if reason:
             rejected[reason] += 1
+            if reason == "eval_changed" and (forward or reverse) and valid(a) and valid(b):
+                rule_transitions[a["verdict"] + "_to_" + b["verdict"]] += 1
+                rule_diffs.append(delta(a["reward"], b["reward"]))
         else:
             old_pass += a["verdict"] == "pass"
             new_pass += b["verdict"] == "pass"
@@ -151,12 +164,12 @@ def compare(old, new):
         "completion_rate",
         "average_reward",
     )
-    return {
+    result = {
         "kind": "comparison",
         "baseline": old,
         "candidate": new,
         "isolation_note": ISOLATION,
-        "overall_delta": {k: delta(old[k], new[k]) for k in keys},
+        "overall_delta": {k: None if scoped else delta(old[k], new[k]) for k in keys},
         "paired": {
             "count": n,
             "union": len(pairs),
@@ -176,3 +189,13 @@ def compare(old, new):
         },
         "pairs": pairs,
     }
+    if scoped:
+        result["scope_note"] = "重评选取的试次范围不同，省略总体差值。"
+    if (forward or reverse) and rejected["eval_changed"]:
+        result["rule_changes"] = {
+            "count": len(rule_diffs),
+            "unscored": rejected["eval_changed"] - len(rule_diffs),
+            "transitions": dict(rule_transitions),
+            "average_reward_delta": fmean(rule_diffs) if rule_diffs else None,
+        }
+    return result

@@ -47,6 +47,8 @@ async def schedule(job, config, trials):
             "target_active": sum(lane == "target" for _, lane in active.values()),
             "judge_active": sum(lane == "judge" for _, lane in active.values()),
         }
+        if "parent_planned" in config:
+            status["parent_planned"] = config["parent_planned"]
         if blocked:
             status["blocked"] = blocked
         write(job / "status.json", status)
@@ -60,7 +62,7 @@ async def schedule(job, config, trials):
     while active or incoming or ready:
         if not blocked:
             running = Counter(lane for _, lane in active.values())
-            for _ in range(min(len(ready), judges - running["judge"])):
+            for _ in range(min(len(ready), judges - running["judge"], capacity - len(active))):
                 launch(ready, "judge")
             available = min(targets - running["target"], capacity - len(active) - len(ready))
             for _ in range(min(len(incoming), available)):

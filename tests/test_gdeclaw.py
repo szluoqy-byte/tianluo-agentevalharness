@@ -123,7 +123,8 @@ class GDEClaw(unittest.TestCase):
                               capture_output=True, encoding="utf-8", timeout=20, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         job = Path(json.loads(proc.stdout)["job_dir"])
-        self.assertEqual(read(self.root / "skill.json"), self.manifest)
+        config = self.root / "skill.json"
+        self.assertEqual(read(config) if config.exists() else None, self.manifest)
         self.assertEqual([p.name for p in (self.root / "skills").iterdir()], ["grade-owner"])
         self.assertEqual((self.root / "skills/grade-owner/SKILL.md").read_text(encoding="utf-8"), "existing")
         self.assertFalse(any(b"local-only" in p.read_bytes() for p in job.rglob("*") if p.is_file()))
@@ -152,6 +153,17 @@ class GDEClaw(unittest.TestCase):
         self.server.status = "failed"
         job = self.run_job("start", "--tasks", ROOT / "examples/owner")
         self.assertEqual(read(job / "status.json")["result_counts"], {"EXECUTION_ERROR": 1})
+
+    def test_judge_leaves_no_new_catalog_or_section(self):
+        config = self.root / "skill.json"
+        for original in (None, {}, {"other": 42}, {"skills": {}}):
+            with self.subTest(original=original):
+                self.manifest = original
+                if original is None:
+                    config.unlink()
+                else:
+                    write(config, original)
+                self.run_job("start", "--tasks", ROOT / "examples/owner")
 
     def test_resume_and_stop_only_original_task(self):
         self.server.status = "running"

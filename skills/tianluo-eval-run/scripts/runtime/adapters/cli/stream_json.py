@@ -48,7 +48,8 @@ def session_export(paths, sid):
 
 
 def blocks(event):
-    content = event.get("message", {}).get("content", [])
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
         yield from (part for part in content if isinstance(part, dict))
 
@@ -100,6 +101,44 @@ def result_event(path, sid, workspace, role, code, *, host):
 
 class StreamJSONAdapter(CLIAdapter):
     extra_args = ()
+    skill_path_receipt = True
+
+    @classmethod
+    def _loaded(cls, path, sid, name, expected):
+        """Correlate a top-level Skill request with its receipt before the final answer."""
+        calls = set()
+        loaded = awaiting_path = False
+        for row in events(path):
+            if row.get("session_id") != sid or row.get("parent_tool_use_id"):
+                continue
+            kind = row.get("type")
+            if kind == "result":
+                break
+            if kind == "assistant":
+                awaiting_path = False
+            for part in blocks(row):
+                match kind, bool(row.get("isSynthetic")), part:
+                    case "assistant", False, {"type": "tool_use", "name": "Skill", "id": str(key),
+                                              "input": {"skill": skill}} if key and skill == name:
+                        calls.add(key)
+                    case "user", False, {"type": "tool_result", "tool_use_id": str(key)} if key in calls:
+                        calls.remove(key)
+                        receipt = row.get("tool_use_result", {})
+                        if part.get("is_error") or not isinstance(receipt, dict):
+                            continue
+                        if cls.skill_path_receipt:
+                            success = receipt.get("success") is True and receipt.get("commandName") == name
+                        else:
+                            success = (receipt.get("success", part.get("is_error") is False) is True
+                                       and receipt.get("commandName", name) == name)
+                        awaiting_path = success
+                        loaded |= success
+                    case "user", True, {"type": "text", "text": str(text)} if awaiting_path:
+                        prefix = "Base directory for this skill: "
+                        first = text.partition("\n")[0].rstrip("\r")
+                        if first.startswith(prefix):
+                            return host_path(first[len(prefix):]).resolve() == expected.resolve()
+        return loaded and not cls.skill_path_receipt and (expected / "SKILL.md").is_file()
 
     def _role_env(self, role):
         env = os.environ.copy()

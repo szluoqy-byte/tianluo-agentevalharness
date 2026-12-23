@@ -8,8 +8,34 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+if sys.flags.safe_path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from protocol import load_job, safe
-from summary import compare, summarize
+from summary import compare, summarize, trial_state
+
+
+def overview(data):
+    """Return aggregates and a few locations for follow-up, without copying evidence."""
+    if "pairs" in data:
+        pairs = data.pop("pairs")
+        data["baseline"] = overview(data["baseline"])
+        data["candidate"] = overview(data["candidate"])
+        data["examples"] = [
+            p for p in pairs if p["transition"] in ("pass_to_fail", "fail_to_pass")
+        ][:3]
+    else:
+        data.pop("tasks")
+        rows = data.pop("trials")
+        examples = {}
+        for row in rows:
+            state = trial_state(row)
+            if row["cleanup_status"] == "failed":
+                state = "CLEANUP_FAILED"
+            if state != "PASS" and state not in examples:
+                examples[state] = {"task_id": row["task_id"], "repeat_index": row["repeat_index"]}
+        data["examples"] = examples
+    return data
 
 
 def publish(data, job, candidate):
@@ -38,7 +64,9 @@ def main():
         "--job", type=Path, required=True, help="要分析的 Job 目录，双 Job 时作为基线"
     )
     parser.add_argument("--compare", type=Path, help="可选的对照 Job 目录，变化按对照减基线计算")
-    parser.add_argument("--report", action="store_true", help="另存 JSON、Markdown 和 HTML 报告并返回路径")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--report", action="store_true", help="另存完整 JSON、Markdown 和 HTML 报告并返回路径")
+    output.add_argument("--details", action="store_true", help="在终端返回全部任务、试次和配对明细")
     args = parser.parse_args()
     try:
         job = safe(args.job.expanduser()).resolve(strict=True)
@@ -46,8 +74,11 @@ def main():
         data = summarize(load_job(job))
         if candidate:
             data = compare(data, summarize(load_job(candidate)))
-        result = publish(data, job, candidate) if args.report else data
-        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+        if args.report:
+            data = publish(data, job, candidate)
+        elif not args.details:
+            data = overview(data)
+        print(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
     except (OSError, ValueError, OverflowError, RecursionError) as exc:
         print(f"无法分析 Job · {exc}", file=sys.stderr)
         return 1

@@ -49,6 +49,10 @@ elif user:
     text = "reply 小王" if first else "stop"
 else:
     assert skills == ["grade-owner"] and "grade-owner" in prompt
+    if not os.getenv("LIST_ONLY"):
+        emit(type="assistant", message={"content":[{"type":"tool_use","name":"Skill","id":"load",
+             "input":{"skill":skills[0]}}]})
+        emit(type="user", message={"content":[{"type":"tool_result","tool_use_id":"load","is_error":False}]})
     ctx = json.loads(Path("eval-context.json").read_bytes())
     assert json.loads(Path(ctx["response_path"]).read_bytes())["text"] == "小王"
     text = "pass 1 第 2 轮确认小王"
@@ -95,9 +99,24 @@ class CodeAgentCLI(unittest.TestCase):
             return adapter._result(path, meta, self.root, 0).kind
 
         self.assertEqual(check(init, result), "turn_end")
-        self.assertTrue(adapter.verify_skill(meta, folder, "grade"))
-        self.assertEqual(check(dict(init, skills=["another"]), result), "turn_end")
         self.assertFalse(adapter.verify_skill(meta, folder, "grade"))
+        call = {"type": "assistant", "session_id": "s", "message": {"content": [
+            {"type": "tool_use", "id": "t", "name": "Skill", "input": {"skill": "grade"}}]}}
+        receipt = {"type": "user", "session_id": "s", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t"}]}}
+        success = dict(receipt, tool_use_result={"success": True, "commandName": "grade"})
+        check(init, call, success, result)
+        self.assertTrue(adapter.verify_skill(meta, folder, "grade"))
+        other_path = dict(receipt, isSynthetic=True, message={"content": [
+            {"type": "text", "text": f"Base directory for this skill: {self.root / 'global'}"}]})
+        for rows in [(call, receipt), (success, call), (call, result, success),
+                     (call, success, other_path), (call, dict(success, isSynthetic=True)),
+                     (dict(call, isSynthetic=True), success), (dict(call, parent_tool_use_id="nested"), success),
+                     (call, dict(success, session_id="other")),
+                     (call, dict(receipt, tool_use_result={"success": False})),
+                     (call, dict(receipt, tool_use_result={"success": True, "commandName": "other"}))]:
+            check(init, *rows)
+            self.assertFalse(adapter.verify_skill(meta, folder, "grade"))
         self.assertEqual(check(dict(result, session_id="foreign")), "error")
         self.assertEqual(check(result, result), "error")
         self.assertEqual(check(dict(result, permission_denials=[{"tool_name": "Write"}])), "permission")
@@ -105,15 +124,18 @@ class CodeAgentCLI(unittest.TestCase):
         meta["role"] = "user"
         self.assertEqual(check(dict(init, tools=["Read"]), result), "error")
 
-    def test_full_job_with_native_turn_processes(self):
+    def cli_job(self):
         os.environ.update(CODEAGENT="1", TL_CODEAGENT_MODEL="selected", CODEAGENT_SNAP_TRACE_ID="private")
         driver = CodeAgentCLIAdapter(sys.executable, "1.4.2")
         command = driver._command
         driver._command = lambda meta: [sys.executable, "-c", CLI, *command(meta)[1:]]
         args = SimpleNamespace(command="start", tasks=ROOT / "examples/owner", workspace=self.root,
                                target_concurrency=1, judge_concurrency=1, target_timeout=30, judge_timeout=30, repeat=1)
-        with patch.object(CodeAgentCLIAdapter, "connect", return_value=driver):
-            job, status = execute(args)
+        self.enterContext(patch.object(CodeAgentCLIAdapter, "connect", return_value=driver))
+        return args
+
+    def test_full_job_with_native_turn_processes(self):
+        job, status = execute(self.cli_job())
         trial = job / "trials/owner-001/trial-001"
         result = read(trial / "result.json")
         self.assertEqual(status["result_counts"], {"pass": 1}, result)
@@ -122,3 +144,17 @@ class CodeAgentCLI(unittest.TestCase):
         self.assertFalse((trial / "target/artifacts/.cac").exists())
         self.assertEqual(result["metrics"]["token_usage"]["target"], {"input_tokens": 4})
         self.assertEqual(result["metrics"]["actual_models"]["judge"], ["observed"])
+
+    def test_init_alone_preserves_evidence_for_rejudge(self):
+        os.environ["LIST_ONLY"] = "1"
+        args = self.cli_job()
+        job, status = execute(args)
+        self.assertEqual(status["result_counts"], {"EVALUATION_ERROR": 1})
+        trial = job / "trials/owner-001/trial-001"
+        self.assertIsNone(read(trial / "result.json")["reward"])
+        self.assertTrue(read(trial / "target/evidence.json")["ready"])
+        self.assertTrue((trial / "judge/session/turn-001/events.jsonl").is_file())
+        os.environ.pop("LIST_ONLY")
+        args.command, args.job = "rejudge", job
+        _, status = execute(args)
+        self.assertEqual(status["result_counts"], {"pass": 1})

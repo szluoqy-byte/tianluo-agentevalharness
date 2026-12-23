@@ -253,4 +253,12 @@ def load_job(root):
     metadata = {k: manifest.get(k) for k in (
         "job_id", "runtime_type", "runtime_version", "created_at", "parent_job_id", "mode", "model",
     )}
+    if "parent_planned" in manifest:
+        check(manifest, "manifest.json", parent_planned=int, parent_job_id=str)
+        parent = manifest["parent_planned"]
+        require(
+            manifest["mode"] == "rejudge" and parent >= len(rows) and parent % manifest["repeat"] == 0,
+            "manifest.json", "parent_planned",
+        )
+        metadata["parent_planned"] = parent
     return dict(metadata, state=status["state"], tasks=tasks, trials=rows)

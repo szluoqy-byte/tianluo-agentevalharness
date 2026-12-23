@@ -80,21 +80,34 @@ def reuse(parent: Path, t):
     ):
         raise ValueError("原执行未产生可评估的终态证据")
     index = read(source / "evidence.json")
-    if index["ready"] is not True:
-        raise ValueError("Target 证据尚未完整提交")
+    base = source.relative_to(parent).as_posix()
+    if (index["ready"] is not True or result["evidence_path"] != f"{base}/evidence.json"
+            or index["response_path"] != f"{base}/response.json"
+            or index["artifacts_path"] != f"{base}/artifacts"):
+        raise ValueError("Target 证据不完整或与原试次不符")
     response = read(source / "response.json")
     if (
         not index.get("session_id") or response.get("session_id") != index["session_id"]
-        or not isinstance(response.get("text"), str)
+        or not isinstance(response.get("text"), str) or response.get("status") != result["stop_reason"]
     ):
         raise ValueError("原回复缺失或与证据会话不符")
-    if index.get("conversation_path"):
-        read(source / "conversation.json")
     if not (source / "artifacts").is_dir():
         raise ValueError("原交付物目录已丢失")
     instruction = source / "instruction.md"
-    if is_link(instruction) or not instruction.read_text(encoding="utf-8").strip():
+    if is_link(instruction) or not (request := instruction.read_bytes().decode("utf-8")).strip():
         raise ValueError("原始指令缺失")
+    if result["stop_reason"] != "single_turn" or "conversation_path" in index:
+        conversation = read(source / "conversation.json")
+        turns = conversation["messages"]
+        count = conversation["reply_count"]
+        if (index.get("conversation_path") != f"{base}/conversation.json"
+                or type(count) is not int or count < 0 or count != result["reply_count"]
+                or not isinstance(turns, list) or len(turns) != 2 + 2 * count
+                or any(not isinstance(m, dict) or m.get("role") != ("user", "target")[i % 2]
+                       or not isinstance(m.get("text"), str) for i, m in enumerate(turns))
+                or turns[0]["text"] != request or turns[-1]["text"] != response["text"]
+                or conversation["stop_reason"] != result["stop_reason"]):
+            raise ValueError("公开对话与原始指令、回复或补答记录不符")
     if copy_files(source, t.path / "target"):
         raise ValueError("原始证据包含无法归档的文件")
     t.result.update(

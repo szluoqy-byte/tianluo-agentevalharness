@@ -1,7 +1,6 @@
 """本机 GDEClaw
 
 使用完整 Job。先启动服务，显式设置 TL_GDECLAW_URL，例如 http://127.0.0.1:8088/api。仅允许回环地址，不要把令牌写入 URL。
-安装时 --project 指向专用的 workspaces/default 目录，安装后按需在服务中启用 Skill。
 GDECLAW_HOME 指向包含 workspaces/default 的主目录，默认按本机配置或 ~/.gdeclaw 查找。
 通过环境提供 TL_GDECLAW_TOKEN，或用能导入 gdeclaw 包的 Python 读取已登录的 OAuth 会话。
 各角色独立聊天，共享工作区。不要同时运行其他 Job 或日常会话。Target 的文件目录由提示指定，工具隔离须由服务端保证。
@@ -89,7 +88,6 @@ class GDEClawAdapter(Adapter):
     signals = ("TL_GDECLAW_URL",)
     secrets = ("TL_GDECLAW_TOKEN",)
     serial = True
-    install_dir = "."
     configured_model = None
 
     @classmethod
@@ -143,7 +141,9 @@ class GDEClawAdapter(Adapter):
         dest = self._published(meta)
         path = self.root / "skill.json"
         with writer(self.root):
-            manifest = read(path) if path.exists() or is_link(path) else {}
+            present = path.exists() or is_link(path)
+            manifest = read(path) if present else {}
+            created = "file" if not present else "section" if "skills" not in manifest else None
             skills = manifest.setdefault("skills", {})
             if not isinstance(skills, dict) or dest.name in skills or is_link(dest.parent):
                 raise ValueError("无法安全添加 GDEClaw 临时 Skill")
@@ -159,17 +159,25 @@ class GDEClawAdapter(Adapter):
             except BaseException:
                 shutil.rmtree(dest)
                 raise
-        return dest
+        return dest, created
 
-    def _unpublish(self, meta):
+    def _unpublish(self, meta, created):
         dest = self._published(meta)
         path = self.root / "skill.json"
         with writer(self.root):
             if is_link(dest.parent) or is_link(dest):
                 raise RecoveryRequired("GDEClaw 临时 Skill 目录已改变")
-            manifest = read(path)
-            if manifest["skills"].pop(dest.name, None) is not None:
-                write(path, manifest)
+            manifest = read(path) if path.exists() or is_link(path) else {}
+            skills = manifest.get("skills", {})
+            if not isinstance(skills, dict):
+                raise RecoveryRequired("GDEClaw 的 Skill 配置已改变")
+            if skills.pop(dest.name, None) is not None:
+                if created and not skills:
+                    del manifest["skills"]
+                if created == "file" and not manifest:
+                    path.unlink()
+                else:
+                    write(path, manifest)
             if dest.exists():
                 shutil.rmtree(dest)
 
@@ -179,9 +187,10 @@ class GDEClawAdapter(Adapter):
         work = Path(meta["directory"])
         sid = _session_id(meta)
         content = [{"type": "text", "text": text}]
+        receipt = {"session_id": sid, "receipt": self.receipt_id(meta)}
         if meta["role"] == "judge":
             source, = (work / self.private_dir / "skills").iterdir()
-            dest = self._publish(meta, source)
+            dest, receipt["created"] = self._publish(meta, source)
             content[0]["text"] = text.replace(f" {source.name}。", f" {dest.name}。", 1)
             content.append({"type": "text", "text": f"本次评估上下文为 {work / 'eval-context.json'}，Skill 目录为 {dest}。"})
         elif meta["role"] == "target" and meta["count"] == 1:
@@ -192,11 +201,11 @@ class GDEClawAdapter(Adapter):
                 "session_id": sid, "user_id": "tianluo", "timeout": 3600,
                 "input": [{"role": "user", "content": content}],
             })
-            task_id = _identifier(response.get("task_id"))
-            write(folder / "task.json", {"task_id": task_id, "session_id": sid, "receipt": self.receipt_id(meta)})
+            receipt["task_id"] = _identifier(response.get("task_id"))
+            write(folder / "task.json", receipt)
         except Exception as exc:
             if meta["role"] == "judge":
-                self._unpublish(meta)
+                self._unpublish(meta, receipt["created"])
             raise RecoveryRequired("GDEClaw 任务提交未确认，禁止重发") from exc
 
     def confirm(self, meta, folder):
@@ -267,7 +276,7 @@ class GDEClawAdapter(Adapter):
                 while not await asyncio.to_thread(self._poll, meta, folder):
                     await asyncio.sleep(_POLL_INTERVAL)
         if meta["role"] == "judge":
-            await asyncio.to_thread(self._unpublish, meta)
+            await asyncio.to_thread(self._unpublish, meta, read(folder / "task.json")["created"])
 
     def _history(self, meta, dest, refresh=False):
         path = dest / "session.json"

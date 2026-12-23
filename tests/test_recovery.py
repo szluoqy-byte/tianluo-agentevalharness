@@ -1,5 +1,6 @@
 """Crash boundaries using real checkpoints and receipts without a model."""
 
+import asyncio
 import sys
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/tianluo-eval-run/scripts"))
 from runtime.adapters import Event
 from runtime.adapters.cli import CLIAdapter
-from runtime.core import environment
+from runtime.core import dialogue, environment, scheduler
 from runtime.core.store import RecoveryRequired, write
 from runtime.core.trial import Trial
 
@@ -59,6 +60,41 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RecoveryRequired):
             await self.open_trial().resume()
         self.cli.submit.assert_called_once()
+
+    async def test_correction_cannot_be_spent_again_after_resume(self):
+        self.task.user = "@correct 负责人报错时，更正为小王。"
+        self.task.max_user_replies = 5
+        self.trial.ask = AsyncMock(side_effect=["负责人是小李", "correct 1 小王", RecoveryRequired()])
+        with self.assertRaises(RecoveryRequired):
+            await dialogue.converse(self.trial)
+        resumed = self.open_trial()
+        resumed.ask = AsyncMock(side_effect=["负责人是小李", "correct 1 小王"])
+        with self.assertRaisesRegex(ValueError, "授权"):
+            await dialogue.converse(resumed)
+        self.assertEqual(resumed.ask.await_args_list[0].args, ("target", "小王"))
+        self.assertNotIn("更正为", resumed.ask.await_args_list[1].args[1])
+
+    async def test_shared_workspace_serializes_queued_judges_after_resume(self):
+        config = {"runtime_type": "shared", "target_concurrency": 2, "judge_concurrency": 3}
+        trials = []
+        active = 0
+
+        async def resume(trial):
+            nonlocal active
+            active += 1
+            await asyncio.sleep(0)
+            self.assertEqual(active, 1)
+            active -= 1
+            trial.phase = "TERMINAL"
+
+        for _ in range(3):
+            trial = SimpleNamespace(phase="EVALUATION_QUEUED",
+                                    result={"verdict": "pass", "cleanup_status": "skipped"})
+            trial.resume = lambda t=trial: resume(t)
+            trials.append(trial)
+        with patch.object(scheduler, "catalog", return_value={"shared": SimpleNamespace(serial=True)}):
+            status = await scheduler.schedule(self.job, config, trials)
+        self.assertEqual(status["terminal"], 3)
 
     async def test_missing_result_or_checkpoint_does_not_start_over(self):
         await self.submit()

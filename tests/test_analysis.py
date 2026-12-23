@@ -55,15 +55,17 @@ class AnalysisTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name).resolve()
-        installed = self.home / "临时安装" / SKILL.name
-        shutil.copytree(SKILL, installed, ignore=shutil.ignore_patterns("__pycache__"))
-        self.entry = installed / "scripts" / "analyze.py"
+        copy = self.home / "独立副本" / SKILL.name
+        shutil.copytree(SKILL, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        self.entry = copy / "scripts" / "analyze.py"
 
-    def invoke(self, old, new=None, *, error=None, stdout=False):
-        cmd = [sys.executable, "-S", "-B", self.entry, "--job", old]
+    def invoke(self, old, new=None, *, error=None, stdout=False, details=False):
+        cmd = [sys.executable, "-I", "-S", "-B", self.entry, "--job", old]
         if new:
             cmd += ["--compare", new]
-        if not stdout:
+        if details:
+            cmd.append("--details")
+        elif not stdout:
             cmd.append("--report")
         result = subprocess.run(
             cmd,
@@ -81,7 +83,7 @@ class AnalysisTest(unittest.TestCase):
             self.assertNotIn("Traceback", result.stderr)
             return
         self.assertEqual(result.returncode, 0, result.stderr)
-        if stdout:
+        if stdout or details:
             return json.loads(result.stdout)
         paths = {k: Path(path) for k, path in json.loads(result.stdout).items()}
         self.assertTrue(paths["report_dir"].is_relative_to(old / "reports"))
@@ -167,7 +169,14 @@ class AnalysisTest(unittest.TestCase):
         self.assertFalse((new / "reports").exists())
         self.assertEqual(single, comparison["baseline"])
         self.assertEqual(single["durations"]["target_duration_sec"]["count"], 0)
-        self.assertEqual(comparison, self.invoke(old, new)[0])
+        self.assertNotIn("trials", single)
+        self.assertNotIn("tasks", single)
+        self.assertNotIn("pairs", comparison)
+        self.assertEqual(comparison["examples"][0]["transition"], "pass_to_fail")
+        self.assertEqual(comparison["candidate"]["examples"]["FAIL"]["task_id"], "ticket")
+        full = self.invoke(old, new, details=True)
+        self.assertFalse((old / "reports").exists())
+        self.assertEqual(full, self.invoke(old, new)[0])
 
     def test_single_job_and_reanalysis(self):
         job = self.make_job("初始任务", ["pass", "fail", "TIMEOUT", "CANCELLED", "PREPARE_ERROR"])
@@ -277,6 +286,34 @@ class AnalysisTest(unittest.TestCase):
             self.assertIn("-50.0 个百分点", rendered)
             self.assertIn("5/10", rendered)
             self.assertIn("TIMEOUT", rendered)
+
+    def test_scoped_rejudge_separates_rule_effects_and_keeps_both_denominators(self):
+        old = self.make_job("old", ["pass", "pass"], tasks=("a", "b"))
+        new = self.make_job("new", ["fail", "EVALUATION_ERROR"], "rejudge", tasks=("b",))
+        tasks = read(new / "manifest.json")["tasks"]
+        tasks[0]["eval_hash"] = "new-rules"
+        update(new / "manifest.json", tasks=tasks, parent_job_id="old", parent_planned=4)
+        data, files = self.invoke(old, new)
+        summary = self.invoke(old, new, stdout=True)
+        self.assertEqual(data["rule_changes"], summary["rule_changes"])
+        self.assertEqual(data["rule_changes"]["transitions"], {"pass_to_fail": 1})
+        self.assertAlmostEqual(data["rule_changes"]["average_reward_delta"], -0.6)
+        self.assertEqual(data["rule_changes"]["unscored"], 1)
+        self.assertEqual(data["paired"]["count"], 0)
+        self.assertEqual(data["paired"]["exclusions"], {"not_selected": 2, "eval_changed": 2})
+        self.assertTrue(all(v is None for v in data["overall_delta"].values()))
+        scope = summary["candidate"]["rejudge"]
+        self.assertEqual((scope["selected"], scope["parent_planned"], scope["coverage"]), (2, 4, .5))
+        for key in ("markdown", "html"):
+            rendered = files[key].read_text(encoding="utf-8")
+            for phrase in ("选取 2/4 次", "同一证据换规则", "未选入本次重评", "省略总体差值"):
+                self.assertIn(phrase, rendered)
+        reverse = self.invoke(new, old, stdout=True)
+        self.assertEqual(reverse["rule_changes"]["transitions"], {"fail_to_pass": 1})
+        update(new / "manifest.json", parent_job_id="unrelated")
+        self.assertNotIn("rule_changes", self.invoke(old, new, stdout=True))
+        update(new / "manifest.json", parent_planned=1)
+        self.invoke(new, error="parent_planned")
 
     def test_exclusions_precedence_and_empty_pairs(self):
         old = self.make_job("a", ["pass"], tasks=("same", "removed", "input", "judge", "unknown"))

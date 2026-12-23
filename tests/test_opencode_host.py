@@ -65,6 +65,23 @@ class HostTests(unittest.TestCase):
         self.assertEqual(adapter._result(log, meta, self.root, 0).kind, "error")
         self.assertEqual(meta["native_id"], "ses_first")
 
+    def test_export_retries_only_a_failed_read_once(self):
+        adapter = OpenCodeAdapter("opencode", "1.17.8")
+        meta = {"directory": str(self.root), "role": "judge", "native_id": "ses_exact"}
+        record = {"info": {"directory": str(self.root), "id": "ses_exact"}, "messages": []}
+        success = subprocess.CompletedProcess([], 0, json.dumps(record).encode())
+        for failed in (subprocess.CalledProcessError(1, "export"), subprocess.TimeoutExpired("export", 20),
+                       subprocess.CompletedProcess([], 0, b'{"info":')):
+            with self.subTest(failed=failed), patch("subprocess.run", side_effect=[failed, success]) as call:
+                adapter.export(meta, self.root)
+                self.assertEqual([c.args[0] for c in call.call_args_list],
+                                 [["opencode", "export", "ses_exact", "--pure"]] * 2)
+                self.assertEqual(json.loads((self.root / "session.json").read_bytes())["session"], record["info"])
+        with patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "export")) as call:
+            with self.assertRaisesRegex(ValueError, "已保留"):
+                adapter.export(meta, self.root)
+            self.assertEqual(call.call_count, 2)
+
     def test_foreign_export_preserves_own_cli_records(self):
         adapter = OpenCodeAdapter("opencode", "1.17.8")
         meta = {"directory": str(self.root), "role": "target", "native_id": "ses_exact"}
@@ -78,7 +95,8 @@ class HostTests(unittest.TestCase):
             "messages": [{"info": {"sessionID": "ses_foreign"}}],
         }
         result = subprocess.CompletedProcess([], 0, json.dumps(foreign).encode())
-        with patch("subprocess.run", return_value=result), self.assertRaisesRegex(ValueError, "已保留"):
+        with patch("subprocess.run", return_value=result) as call, self.assertRaisesRegex(ValueError, "已保留"):
             adapter.export(meta, dest)
+        self.assertEqual(call.call_count, 1)
         self.assertFalse((dest / "session.json").exists())
         self.assertEqual(json.loads(log.read_bytes()), {"sessionID": "ses_exact"})

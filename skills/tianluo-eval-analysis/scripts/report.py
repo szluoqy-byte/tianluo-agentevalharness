@@ -17,6 +17,7 @@ RATES = {
 EXCLUSIONS = {
     "added": "新增",
     "missing": "缺失",
+    "not_selected": "未选入本次重评",
     "unknown_version": "无法核实版本",
     "input_changed": "任务变化",
     "eval_changed": "评分规则变化",
@@ -121,8 +122,9 @@ def describe_job(doc, job, root, output, label):
     )
     if "rejudge" in job:
         r = job["rejudge"]
+        scope = f"选取 {n}/{r['parent_planned']} 次。" if "parent_planned" in r else ""
         doc.block(
-            f"原 Job {job['parent_job_id'] or 'N/A'}。重评覆盖率 {pct(r['coverage'])}"
+            f"原 Job {job['parent_job_id'] or 'N/A'}。{scope}重评覆盖率 {pct(r['coverage'])}"
             f"（{r['sufficient']}/{n}），证据不足 {r['insufficient']} 条，尚未核实 {r['unknown']} 条。"
         )
     doc.block(f"异常 · {counts(job['exceptions']) or '未记录'}。清理失败 {job['cleanup_failures']} 条。")
@@ -159,6 +161,8 @@ def describe_comparison(doc, data):
     doc.block(f"基线 {a['job_id']} → 对照 {b['job_id']}。差值为对照减基线。")
     if a["partial"] or b["partial"]:
         doc.block("未完成 · 本次对比为部分报告。")
+    if "scope_note" in data:
+        doc.block(data["scope_note"])
     rows = [["计划数", a["planned"], b["planned"], f"{b['planned'] - a['planned']:+d}"]]
     for key, label in RATES.items():
         rate = key != "average_reward"
@@ -168,8 +172,16 @@ def describe_comparison(doc, data):
         ])
     for key in sorted(a["exceptions"].keys() | b["exceptions"].keys()):
         x, y = a["exceptions"].get(key, 0), b["exceptions"].get(key, 0)
-        rows.append([key, x, y, f"{y - x:+d}"])
-    doc.table(["全量指标", "基线", "对照", "变化"], rows)
+        rows.append([key, x, y, None if "scope_note" in data else f"{y - x:+d}"])
+    doc.table(["各自计划内指标", "基线", "对照", "变化"], rows)
+    if "rule_changes" in data:
+        r = data["rule_changes"]
+        doc.block("同一证据换规则 · 单独统计，不计入严格配对", "h2")
+        doc.block(
+            f"两侧均有效 {r['count']} 条，缺少有效判定 {r['unscored']} 条。"
+            f"平均分变化 {fmt(r['average_reward_delta'], diff=True)}。"
+            + counts({k.replace("_to_", "→").upper(): n for k, n in r["transitions"].items()})
+        )
     doc.block(f"严格配对 {pair['count']}/{pair['union']} · 覆盖率 {pct(pair['coverage'])}", "h2")
     doc.block(
         f"配对通过率 {pct(pair['baseline_pass_rate'])} → {pct(pair['candidate_pass_rate'])}，"
