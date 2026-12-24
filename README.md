@@ -25,12 +25,14 @@
 - **脚本判分**　评分目录下的 `judge.py` 是框架级保留入口。存在时，Run 用本机 Python 直接执行，由脚本最终判分，无需 Skill 和 Judge Agent。脚本异常或评分无效时记评分异常，不补判。
 - **Agent 判分**　没有 `judge.py` 时，Run 为每个 Judge 会话复制 `judge-skill/` 并分配唯一临时名称。不同用例可以使用相同的 Skill 名称。Judge Agent 原生加载副本，按需调用辅助脚本，给出判定、分数和依据。Run 核实加载回执，无法核实时不计业务分。
 - **自定义指标**　脚本和 Judge Agent 共用[评分 JSON 协议](skills/tianluo-eval-run/references/usage.md#评分-json-协议)。在用例中直接定义 `judge_metrics`，如改期时间准确性、短信字数。Run 将其保存在每个试次的 `result.json` 中，指标如何影响总分由用例决定。
+- **指标统计**　Analysis 按原名合并不同用例的同名指标，每项只统计有值的有效试次，缺失不补零。请保证同名指标的含义和单位一致。跨 Job 比较只用严格配对且双方都有该指标的试次，单侧有值的数量另列。见[自定义指标统计](skills/tianluo-eval-analysis/references/result-protocol.md#judge-自定义指标)。
 
 **利用已有结果**可以减少重复调用。
 
 | 想做什么 | 在会话里这样说 |
 |---|---|
 | 看摘要 | 用 tianluo-eval-analysis 统计这个 Job，分开给我总体通过率、有效通过率和异常。 |
+| 看自定义指标 | 汇总短信的 time_accuracy 和 char_count，列出各自的样本数和均值，找出时间写反的用例。 |
 | 查失败 | 只分析任务 owner-001 第 2 次失败的原因，给出证据。 |
 | 比较版本 | 对比这两个 Job，区分可比任务的退步和超时，保存完整报告。 |
 | 重评 | 用 tianluo-eval-run 按更新后的 demo-eval，只重评评分规则有变化的任务。对比原 Job，告诉我哪些判定变了。 |

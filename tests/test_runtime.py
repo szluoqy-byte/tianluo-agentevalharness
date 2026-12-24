@@ -171,11 +171,19 @@ class Runtime(unittest.TestCase):
             self.assertEqual(score["metrics"]["token_usage"]["target"], {"input": 12, "output": 7})
             trial = job / "trials" / task / "trial-001"
             self.assertEqual((trial / "work/judge/output/reward.json").exists(), mode == "script")
-        self.assertEqual(self.analyze(job)["average_reward"], 0.99)
+        report = self.analyze(job)
+        self.assertEqual(report["average_reward"], 0.99)
+        self.assertEqual(report["judge_metrics"]["检查数"], {
+            "count": 2, "task_count": 2, "mean": 12, "min": 12, "max": 12,
+        })
+        self.assertEqual(report["judge_metrics"]["reward"]["mean"], 0)
+        self.assertEqual(report["judge_metrics"]["token_usage"]["mean"], 4)
+        self.assertEqual(report["token_usage"]["target.input"]["sum"], 24)
 
         child = Path(self.call("rejudge", "--job", job)["job_dir"])
         self.assertNotIn("judge_metrics", result(child))
         self.assertEqual(result(child, "script")["judge_metrics"], metrics)
+        self.assertEqual(self.analyze(child)["judge_metrics"]["检查数"]["count"], 1)
         self.assertEqual(result(job)["judge_metrics"], metrics)
 
     def test_invalid_metric_discards_the_decision_on_both_paths(self):

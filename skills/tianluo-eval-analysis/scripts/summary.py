@@ -1,6 +1,7 @@
 """Metrics are derived once. HTML and Markdown only format this result."""
 
 from collections import Counter, defaultdict
+from fractions import Fraction
 from statistics import fmean
 
 from protocol import DURATIONS
@@ -42,6 +43,61 @@ def valid(row):
     return row["phase"] == "TERMINAL" and row["outcome"] == "COMPLETED"
 
 
+def metric_mean(total, count):
+    """Divide exact totals only once, including for a difference of paired means."""
+    if not count:
+        return None
+    value = total / count
+    if value.denominator == 1:
+        return value.numerator
+    try:
+        return float(value)
+    except OverflowError:
+        # A fractional result outside the float range cannot be emitted as a JSON number.
+        return None
+
+
+def judge_stats(scored):
+    values, tasks = defaultdict(list), defaultdict(set)
+    for row in scored:
+        for name, value in row.get("judge_metrics", {}).items():
+            values[name].append(value)
+            tasks[name].add(row["task_id"])
+    return {
+        name: {
+            "task_count": len(tasks[name]),
+            "count": len(samples),
+            "mean": metric_mean(sum(map(Fraction, samples)), len(samples)),
+            "min": min(samples),
+            "max": max(samples),
+        }
+        for name, samples in sorted(values.items())
+    }
+
+
+def paired_judge_stats(samples):
+    """A metric can be absent on either side of an otherwise valid trial pair."""
+    baseline = candidate = Fraction()
+    count = baseline_only = candidate_only = 0
+    for a, b in samples:
+        if b is None:
+            baseline_only += 1
+        elif a is None:
+            candidate_only += 1
+        else:
+            baseline += Fraction(a)
+            candidate += Fraction(b)
+            count += 1
+    return {
+        "count": count,
+        "baseline_only": baseline_only,
+        "candidate_only": candidate_only,
+        "baseline_mean": metric_mean(baseline, count),
+        "candidate_mean": metric_mean(candidate, count),
+        "mean_delta": metric_mean(candidate - baseline, count),
+    }
+
+
 def summarize(job):
     rows = job["trials"]
     terminal = [r for r in rows if r["phase"] == "TERMINAL"]
@@ -73,6 +129,7 @@ def summarize(job):
         valid_evaluation_rate=ratio(count, n),
         completion_rate=ratio(len(terminal), n),
         average_reward=fmean(r["reward"] for r in scored) if count else None,
+        judge_metrics=judge_stats(scored),
         exceptions=dict(Counter(r["outcome"] for r in terminal if not valid(r))),
         cleanup_failures=sum(r["cleanup_status"] == "failed" for r in terminal),
         durations={key: stats(r["metrics"].get(key) for r in terminal) for key in DURATIONS},
@@ -130,6 +187,7 @@ def compare(old, new):
     rule_transitions, rule_diffs = Counter(), []
     old_pass = new_pass = 0
     diffs = []
+    metric_pairs = defaultdict(list)
     for task, number in sorted(before.keys() | after.keys()):
         a, b = before.get((task, number)), after.get((task, number))
         reason = exclusion(a, b, old["tasks"], new["tasks"])
@@ -156,6 +214,9 @@ def compare(old, new):
             pair["transition"] = a["verdict"] + "_to_" + b["verdict"]
             transitions[pair["transition"]] += 1
             diffs.append(pair["reward_delta"])
+            left, right = a.get("judge_metrics", {}), b.get("judge_metrics", {})
+            for name in left.keys() | right.keys():
+                metric_pairs[name].append((left.get(name), right.get(name)))
         pairs.append(pair)
     n = len(diffs)
     keys = (
@@ -181,6 +242,9 @@ def compare(old, new):
             "candidate_pass_rate": ratio(new_pass, n),
             "pass_rate_delta": ratio(new_pass - old_pass, n),
             "average_reward_delta": fmean(diffs) if n else None,
+            "judge_metrics": {
+                name: paired_judge_stats(samples) for name, samples in sorted(metric_pairs.items())
+            },
             "transitions": {
                 f"{a}_to_{b}": transitions[f"{a}_to_{b}"]
                 for a in ("pass", "fail")

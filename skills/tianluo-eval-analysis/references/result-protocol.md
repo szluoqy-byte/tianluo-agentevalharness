@@ -6,7 +6,7 @@
 |---|---|
 | `manifest.json` | 读取 `job_id`、`mode`（full 或 rejudge）、`repeat`、运行态信息、创建时间和任务列表。任务包含 `task_id`、`input_hash`、`eval_hash` 和计划评分方式 `grading_mode`。 |
 | `status.json` | 核对 `job_id`、`state`、`planned` 和 `terminal`。计划数等于任务数乘重复次数。 |
-| `trials/<task_id>/<trial_id>/result.json` | 按任务和 `repeat_index` 对齐。计数以 `phase=TERMINAL` 的试次为准。仅 `outcome=COMPLETED` 可给出判定与评分。直接读 `reason` 和 `metrics`，耗时以秒计，Token 按角色和指标分开。 |
+| `trials/<task_id>/<trial_id>/result.json` | 按任务和 `repeat_index` 对齐。计数以 `phase=TERMINAL` 的试次为准。仅 `outcome=COMPLETED` 可给出判定与评分。直接读 `reason`、可选的 `judge_metrics` 和运行指标 `metrics`，耗时以秒计，Token 按角色和指标分开。 |
 
 ## 单 Job
 
@@ -18,9 +18,21 @@
 
 历史重评按 `evidence_status` 区分 sufficient、insufficient 和 unknown。用 `selected / parent_planned` 表示本次选取范围。重评覆盖率 `coverage` 为证据足够数除以本次选取数。全量重评时选取数等于原计划数。记录为证据不足的任务没有业务判定。证据足够但评估发生技术异常时，重评覆盖率可高于有效评估率。
 
+## Judge 自定义指标
+
+Analysis 直接读取试次的 `judge_metrics` 对象。指标名须唯一且不全为空白，值须为有限整数或小数。布尔指标用 0 或 1。非法归档会报错，不发布报告。指标名按原文精确匹配，区分大小写。用例作者负责保证同名指标的定义和单位一致，含义不同时可分别命名为 `sms.format_correct` 和 `ticket.format_correct`。
+
+单 Job 的 `judge_metrics` 按指标名分别汇总。仅纳入已结束且判定有效（通过或业务失败）的试次。每次实际返回的数值各占一份权重，零值计入，缺失省略。每项包含涉及的不同用例数 `task_count`、试次数 `count`、算术均值 `mean`、最小值 `min` 和最大值 `max`。不推断单位或优劣方向，不影响通过率和平均分。
+
+完整 JSON 的 `trials` 保留各试次返回的原始指标。Markdown 和 HTML 在试次明细中用一列展示，HTML 中超过三项时可展开。没有可统计的指标时，汇总对象为空，报告隐藏相应板块和列。
+
 ## 双 Job
 
 `baseline` 与 `candidate` 保存两侧全量结果，`overall_delta` 计算总体指标变化。`paired` 统计可比部分与排除原因，`pairs` 列出逐项判定、分差和变更类型。仅同一任务、相同重复序号、两项版本均可核实且相同、双方均有有效评分的记录参与配对。覆盖率为配对数除以双方计划键的并集数。新增、缺失、版本不可核实或变更、无有效评分依次排除，每项仅计算一次。没有配对时不推断趋势。
+
+`paired.judge_metrics` 只在严格配对的试次中，逐项统计双方都有值的配对数 `count`、基线均值 `baseline_mean`、对照均值 `candidate_mean` 和对照减基线的平均变化 `mean_delta`。仅一侧有值时分别计入 `baseline_only` 或 `candidate_only`。无共同样本时两侧配对均值和变化均为 null，报告显示 N/A。已排除的试次不计入单侧数量。
+
+例如，两个严格配对的试次在基线的 `time_accuracy` 分别为 1 和 0，对照只在第一个试次返回 1。全量均值分别为 0.5 和 1，配对均值都为 1，平均变化为 0，仅基线有值 1 次。
 
 重评与其原 Job 直接比较时，未入选项标为 `not_selected`。若重评范围小于原计划且双方计划键不同，`overall_delta` 各项为 null。仅评分版本变化且输入相同的原始证据另列为 `rule_changes`，分别统计两侧均有效的判定转移、平均分差和缺少有效判定的数量。它们不参与严格配对，不能据此归因于被测 Agent。
 

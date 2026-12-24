@@ -18,6 +18,7 @@ body {
 main { max-width: 1240px; margin: auto; padding: 48px 5% 80px }
 h1 { color: var(--accent); font-size: clamp(28px, 4vw, 40px); line-height: 1.25; margin: 12px 0 18px }
 h2 { margin: 42px 0 15px; padding-top: 15px; border-top: 1px solid #99b5ab; font-size: 22px }
+h3 { margin: 26px 0 8px; font-size: 18px }
 p { margin: 8px 0; color: var(--muted) }
 .scroll { overflow-x: auto; margin: 12px 0 18px }
 table { width: 100%; font-size: 14px; text-align: left; border-collapse: collapse }
@@ -25,7 +26,13 @@ th, td { padding: 10px 13px; border-bottom: 1px solid var(--rule); vertical-alig
 th { white-space: nowrap; font-weight: 600; color: var(--muted); background: #edf1ef }
 td { min-width: 62px; max-width: 410px }
 td:first-child { min-width: 130px }
-table:has(td:nth-child(10)) td:nth-child(5) { min-width: 190px }
+@media screen {
+  table:has(td:nth-child(10)) :is(th, td) { padding-inline: 8px }
+  table:has(td:nth-child(10)) td:not(:first-child, :nth-child(6)) { min-width: auto; overflow-wrap: break-word }
+  table:has(td:nth-child(10)) td:nth-child(6) { min-width: 180px }
+}
+.judge-metrics { min-width: 175px; font-size: 13px; overflow-wrap: anywhere }
+.judge-metrics summary { cursor: pointer; font-weight: 600; color: var(--accent) }
 tr:hover { background: #f2f7f4 }
 .ok, a { color: var(--accent); font-weight: 600 }
 .bad { color: #a8430c; font-weight: 600 }
@@ -39,6 +46,7 @@ a { text-underline-offset: 3px }
   .scroll { overflow: visible }
   table { font-size: 9pt; table-layout: fixed }
   th, td { padding: 4px; white-space: normal; min-width: 0 !important }
+  .judge-metrics { min-width: 0; font-size: inherit }
   tr { break-inside: avoid }
-  h2 { break-after: avoid }
+  h2, h3 { break-after: avoid }
 }

@@ -2,6 +2,7 @@
 
 import html
 import os
+import re
 from pathlib import Path
 from urllib.parse import quote
 
@@ -40,6 +41,14 @@ def pct(value):
     return fmt(value, percent=True)
 
 
+def metric_value(value, *, diff=False):
+    # Custom units are unknown. Keep integers intact and small values visible.
+    if value is None:
+        return "N/A"
+    sign = "+" if diff and value else ""
+    return f"{value:{sign}.6g}" if type(value) is float else f"{value:{sign}}"
+
+
 def evidence_link(root, path, output):
     if not path:
         return None
@@ -52,6 +61,17 @@ def evidence_link(root, path, output):
 
 
 def cell(value, web):
+    if isinstance(value, dict):
+        # Keep all of a trial's metrics in one column, even with disjoint metric sets.
+        entries = [cell(f"{name}={v}", web) for name, v in sorted(value.items())]
+        if not entries:
+            return "N/A"
+        if not web:
+            return " · ".join(entries)
+        lines = "<br>".join(entries)
+        if len(entries) > 3:
+            lines = f"<details><summary>{len(entries)} 项指标</summary>{lines}</details>"
+        return f'<div class="judge-metrics">{lines}</div>'
     if isinstance(value, tuple):
         title, url = value
         if web:
@@ -64,9 +84,11 @@ def cell(value, web):
         if escaped.endswith("_ERROR") or escaped in {"FAIL", "TIMEOUT", "failed"}:
             return f'<span class="bad">{escaped}</span>'
         return escaped
-    # Avoid interpreting model output as Markdown images, links or extra table cells.
-    return "".join(
-        f"&#{ord(c)};" if c in r"\|`*_{}[]()!~#" else c for c in " ".join(escaped.splitlines())
+    # Escape Markdown markup, but keep in-word underscores in searchable metric names.
+    return re.sub(
+        r"[\\|`*{}\[\]()!~#]|(?<!\w)_|_(?!\w)",
+        lambda match: f"&#{ord(match[0])};",
+        " ".join(escaped.splitlines()),
     )
 
 
@@ -77,7 +99,7 @@ class Document:
         self.web = [f"<h1>{title}</h1>"]
 
     def block(self, content, tag="p"):
-        self.md.append(("## " if tag == "h2" else "") + cell(content, False))
+        self.md.append({"h2": "## ", "h3": "### "}.get(tag, "") + cell(content, False))
         self.web.append(f"<{tag}>{cell(content, True)}</{tag}>")
 
     def table(self, headings, rows):
@@ -139,18 +161,37 @@ def describe_job(doc, job, root, output, label):
         actual = ["、".join(job["actual_models"].get(role, [])) or None for role in roles]
         doc.table(["配置模型", *(f"{name} 实际模型" for name in roles.values())], [[job.get("model"), *actual]])
 
+    metrics = job["judge_metrics"]
+    headings = ["任务", "次数", "评分方式", "状态", "分数", "原因"]
+    if metrics:
+        doc.block("Judge 自定义指标", "h3")
+        doc.block("同名指标按有效试次等权汇总。样本数只计实际返回该指标的试次，缺失不补零。")
+        doc.table(
+            ["指标", "涉及用例数", "样本数", "均值", "最小值", "最大值"],
+            [
+                [name, s["task_count"], s["count"], metric_value(s["mean"]),
+                 metric_value(s["min"]), metric_value(s["max"])]
+                for name, s in metrics.items()
+            ],
+        )
+        doc.block("试次明细", "h3")
+        headings.append("自定义指标")
     rows = []
     for trial in job["trials"]:
         terminal = trial["phase"] == "TERMINAL"
         state = (trial["verdict"] or trial["outcome"]) if terminal else trial["phase"]
         link = evidence_link(root, trial["evidence_path"], output)
-        rows.append([
+        row = [
             trial["task_id"], trial["repeat_index"], GRADING.get(trial["grading_mode"]), state.upper(),
             fmt(trial["reward"]) if terminal else None, trial["reason"],
+        ]
+        if metrics:
+            row.append(trial.get("judge_metrics") if terminal and trial["outcome"] == "COMPLETED" else None)
+        rows.append(row + [
             fmt(trial["metrics"].get("total_duration_sec")), trial["cleanup_status"],
             trial["reply_count"], trial["stop_reason"], link,
         ])
-    doc.table(["任务", "次数", "评分方式", "状态", "分数", "原因", "秒", "清理", "补答", "结束原因", "证据"], rows)
+    doc.table(headings + ["秒", "清理", "补答", "结束原因", "证据"], rows)
     durations = ROLES | {"judge": "评分阶段", "total": "整条任务"}
     resources = [(name, job["durations"][key + "_duration_sec"]) for key, name in durations.items()]
     resources += [("Token · " + k, v) for k, v in job["token_usage"].items()]
@@ -195,6 +236,18 @@ def describe_comparison(doc, data):
     doc.block(counts({k.replace("_to_", "→").upper(): n for k, n in pair["transitions"].items()}))
     if pair["exclusions"]:
         doc.block("排除项 · " + counts({EXCLUSIONS[k]: n for k, n in pair["exclusions"].items()}))
+    if pair["judge_metrics"]:
+        doc.block("Judge 自定义指标对比", "h3")
+        doc.block("在严格配对范围内，每项均值和变化只使用双方都有值的试次。仅一侧有值的试次单独计数。")
+        doc.table(
+            ["指标", "基线均值", "对照均值", "变化", "可比样本", "仅基线有值", "仅对照有值"],
+            [
+                [name, metric_value(s["baseline_mean"]), metric_value(s["candidate_mean"]),
+                 metric_value(s["mean_delta"], diff=True), s["count"], s["baseline_only"], s["candidate_only"]]
+                for name, s in pair["judge_metrics"].items()
+            ],
+        )
+        doc.block("配对明细", "h3")
     doc.table(
         ["任务", "次数", "基线", "对照", "分差", "是否纳入"],
         [

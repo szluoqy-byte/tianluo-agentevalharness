@@ -190,6 +190,7 @@ class AnalysisTest(unittest.TestCase):
         self.assertAlmostEqual(data["average_reward"], 0.4)
         self.assertEqual(data["cleanup_failures"], 1)
         self.assertEqual(data["failed"], 1)
+        self.assertEqual(data["judge_metrics"], {})
         self.assertEqual(data["token_usage"]["target.input"]["sum"], 15)
         self.assertEqual(data["token_usage"]["user.output"]["sum"], 0)
         self.assertIsNone(data["durations"]["judge_duration_sec"]["mean"])
@@ -202,10 +203,105 @@ class AnalysisTest(unittest.TestCase):
         for key, value in original.items():
             self.assertEqual(paths[key].read_bytes(), value)
         for filename in ("markdown", "html"):
+            self.assertNotIn("自定义指标", next_paths[filename].read_text(encoding="utf-8"))
             self.assertIn(
                 "../../trials/ticket/trial-001/target/evidence.json",
                 next_paths[filename].read_text(encoding="utf-8"),
             )
+
+    def test_sparse_judge_metrics_count_distinct_tasks_and_weight_each_scored_trial(self):
+        job = self.make_job("mixed", ["pass", "fail", "TIMEOUT"], tasks=("sms", "ticket", "total"))
+        first = {"format_correct": 1, "字数": 60, "误差": -0.25, "精度": 1e-7}
+        update(folder(job, "sms") / "result.json", judge_metrics=first)
+        update(folder(job, "sms", 2) / "result.json", judge_metrics={"format_correct": 0, "字数": 63})
+        update(folder(job, "ticket") / "result.json", judge_metrics={"format_correct": 1, "Format_correct": 0})
+        update(folder(job, "ticket", 2) / "result.json", judge_metrics={})
+        update(folder(job, "total") / "result.json", judge_metrics={"decimal_only": 1})
+        data, files = self.invoke(job)
+        self.assertEqual(self.invoke(job, details=True), data)
+        stats = data["judge_metrics"]
+        self.assertEqual(self.invoke(job, stdout=True)["judge_metrics"], stats)
+        self.assertEqual(stats["format_correct"], {
+            "task_count": 2, "count": 3, "mean": 2 / 3, "min": 0, "max": 1,
+        })
+        self.assertEqual(stats["字数"], {
+            "task_count": 1, "count": 2, "mean": 61.5, "min": 60, "max": 63,
+        })
+        self.assertEqual(stats["Format_correct"]["mean"], 0)
+        self.assertEqual(stats["误差"]["mean"], -0.25)
+        self.assertEqual(stats["decimal_only"]["count"], 1)
+        self.assertEqual(data["trials"][0]["judge_metrics"], first)
+        self.assertEqual(data["trials"][4]["judge_metrics"], {})
+        self.assertNotIn("judge_metrics", data["trials"][7])
+        self.assertAlmostEqual(data["average_reward"], 0.4)
+        for name in ("html", "markdown"):
+            text = files[name].read_text(encoding="utf-8")
+            self.assertIn("Judge 自定义指标", text)
+            self.assertIn("format_correct=0", text)
+            self.assertIn("字数=63", text)
+            self.assertIn("精度=1e-07", text)
+            self.assertIn("61.5", text)
+        self.assertIn("<details><summary>4 项指标</summary>", files["html"].read_text(encoding="utf-8"))
+
+    def test_judge_metric_comparison_uses_only_joint_observations_within_strict_pairs(self):
+        old = self.make_job("old", ["pass", "fail", "TIMEOUT"])
+        new = self.make_job("new", ["pass", "pass", "pass"])
+        update(folder(old) / "result.json", judge_metrics={"时间": 1, "字数": 60, "旧": 0})
+        update(folder(new) / "result.json", judge_metrics={"时间": 1, "字数": 63, "新": 1})
+        update(folder(old, repeat=2) / "result.json", judge_metrics={"时间": 0, "字数": 63})
+        update(folder(new, repeat=2) / "result.json", judge_metrics={"字数": 61})
+        update(folder(new, repeat=3) / "result.json", judge_metrics={"不配对": 1})
+        data, files = self.invoke(old, new)
+        paired = data["paired"]["judge_metrics"]
+        self.assertEqual(self.invoke(old, new, stdout=True)["paired"]["judge_metrics"], paired)
+        self.assertEqual(data["baseline"]["judge_metrics"]["时间"]["mean"], 0.5)
+        self.assertEqual(data["candidate"]["judge_metrics"]["时间"]["mean"], 1)
+        self.assertEqual(paired["时间"], {
+            "count": 1, "baseline_only": 1, "candidate_only": 0,
+            "baseline_mean": 1, "candidate_mean": 1, "mean_delta": 0,
+        })
+        self.assertEqual(paired["字数"], {
+            "count": 2, "baseline_only": 0, "candidate_only": 0,
+            "baseline_mean": 61.5, "candidate_mean": 62, "mean_delta": 0.5,
+        })
+        self.assertEqual(paired["旧"], {
+            "count": 0, "baseline_only": 1, "candidate_only": 0,
+            "baseline_mean": None, "candidate_mean": None, "mean_delta": None,
+        })
+        self.assertEqual(paired["新"]["candidate_only"], 1)
+        self.assertNotIn("不配对", paired)
+        self.assertIn("不配对", data["candidate"]["judge_metrics"])
+        for name in ("html", "markdown"):
+            text = files[name].read_text(encoding="utf-8")
+            self.assertIn("Judge 自定义指标对比", text)
+            self.assertIn("仅基线有值", text)
+            self.assertIn("+0.5", text)
+        self.assertIn("| 旧 | N/A | N/A | N/A | 0 | 1 | 0 |", files["markdown"].read_text(encoding="utf-8"))
+
+    def test_judge_metrics_reject_invalid_archives_before_publication(self):
+        job = self.make_job("invalid", ["pass"])
+        path = folder(job) / "result.json"
+        for metrics in (None, [], True, {" ": 1}, {"x": True}, {"x": "1"}, {"x": None},
+                        {"x": []}, {"x": {"value": 1}}):
+            with self.subTest(metrics=metrics):
+                update(path, judge_metrics=metrics)
+                self.invoke(job, error="judge_metrics")
+        raw = json.dumps(read(path) | {"judge_metrics": {"x": 444}})
+        path.write_text(raw.replace("444", "1e999"), encoding="utf-8")
+        self.invoke(job, error="judge_metrics")
+        path.write_text(raw.replace("444", '1, "x": 0'), encoding="utf-8")
+        self.invoke(job, error="重复的 JSON 字段")
+        self.assertFalse((job / "reports").exists())
+
+    def test_large_judge_numbers_survive_summary_and_comparison(self):
+        old = self.make_job("old", ["pass", "pass"])
+        new = self.make_job("new", ["fail", "fail"])
+        for i in (1, 2):
+            update(folder(old, repeat=i) / "result.json", judge_metrics={"big": 10**400, "scaled": 1e308})
+            update(folder(new, repeat=i) / "result.json", judge_metrics={"big": 10**400 + i * 2})
+        data, _ = self.invoke(old, new)
+        self.assertEqual(data["baseline"]["judge_metrics"]["scaled"]["mean"], 1e308)
+        self.assertEqual(data["paired"]["judge_metrics"]["big"]["mean_delta"], 3)
 
     def test_windows_paths_bom_and_redirected_console(self):
         task = "归档 #1"
@@ -290,6 +386,8 @@ class AnalysisTest(unittest.TestCase):
     def test_scoped_rejudge_separates_rule_effects_and_keeps_both_denominators(self):
         old = self.make_job("old", ["pass", "pass"], tasks=("a", "b"))
         new = self.make_job("new", ["fail", "EVALUATION_ERROR"], "rejudge", tasks=("b",))
+        update(folder(old, "b") / "result.json", judge_metrics={"quality": 1})
+        update(folder(new, "b") / "result.json", judge_metrics={"quality": 0})
         tasks = read(new / "manifest.json")["tasks"]
         tasks[0]["eval_hash"] = "new-rules"
         update(new / "manifest.json", tasks=tasks, parent_job_id="old", parent_planned=4)
@@ -300,6 +398,9 @@ class AnalysisTest(unittest.TestCase):
         self.assertAlmostEqual(data["rule_changes"]["average_reward_delta"], -0.6)
         self.assertEqual(data["rule_changes"]["unscored"], 1)
         self.assertEqual(data["paired"]["count"], 0)
+        self.assertEqual(data["paired"]["judge_metrics"], {})
+        self.assertEqual(data["baseline"]["judge_metrics"]["quality"]["mean"], 1)
+        self.assertEqual(data["candidate"]["judge_metrics"]["quality"]["mean"], 0)
         self.assertEqual(data["paired"]["exclusions"], {"not_selected": 2, "eval_changed": 2})
         self.assertTrue(all(v is None for v in data["overall_delta"].values()))
         scope = summary["candidate"]["rejudge"]
@@ -349,9 +450,10 @@ class AnalysisTest(unittest.TestCase):
     def test_blocked_during_cleanup_is_not_scored(self):
         job = self.make_job("blocked", ["pass"])
         update(job / "status.json", state="RECOVERY_REQUIRED", terminal=0)
-        update(folder(job) / "result.json", phase="CLEANING", recovery_reason="清理暂停")
+        update(folder(job) / "result.json", phase="CLEANING", recovery_reason="清理暂停", judge_metrics={"x": 1})
         data, files = self.invoke(job)
         self.assertEqual(data["valid"], 0)
+        self.assertEqual(data["judge_metrics"], {})
         self.assertEqual(data["trials"][0]["reason"], "清理暂停")
         self.assertIn("CLEANING | N/A | 清理暂停", files["markdown"].read_text(encoding="utf-8"))
 
@@ -373,14 +475,19 @@ class AnalysisTest(unittest.TestCase):
         job = self.make_job("test", ["pass"], tasks=("x #1",))
         result = folder(job, "x #1") / "result.json"
         update(result, reason='<img src=x onerror="alert(1)">\n![exfil](https://example.com) |')
+        update(result, judge_metrics={'<script>![metric](url)\n|': 42})
         data, paths = self.invoke(job)
         self.assertIn("onerror", data["trials"][0]["reason"])
         for key in ("html", "markdown"):
             source = paths[key].read_text(encoding="utf-8")
             self.assertIn("x%20%231", source)
             self.assertNotIn("<img", source)
+            self.assertNotIn("<script>", source)
+            self.assertIn("&lt;script&gt;", source)
             if key == "markdown":
                 self.assertNotIn("![exfil]", source)
+                self.assertNotIn("![metric]", source)
+                self.assertIn("&#124;=42", source)
         update(result, evidence_path="../../other/file.html")
         self.invoke(job, error="evidence_path")
 

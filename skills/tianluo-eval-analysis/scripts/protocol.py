@@ -30,7 +30,8 @@ def require(test, source, field):
 
 
 def number(value):
-    return type(value) in (float, int) and math.isfinite(value)
+    # Run accepts integers outside the range of a float, but never booleans.
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def check(data, source, **fields):
@@ -183,6 +184,11 @@ def load_trial(trial, job_id, mode):
         reason = data.get("recovery_reason") or reason
     require(reason is None or type(reason) is str, path, "reason")
     row = {k: data.get(k) for k in TRIAL_FIELDS}
+    if "judge_metrics" in data:
+        check(data, path, judge_metrics=dict)
+        for name, value in data["judge_metrics"].items():
+            require(name.strip() and number(value), path, f"judge_metrics[{name!r}]")
+        row["judge_metrics"] = data["judge_metrics"]
     return dict(row, evidence_path=link, reason=reason, metrics=metrics(data["metrics"], path))
 
 
