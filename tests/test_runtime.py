@@ -72,6 +72,20 @@ class Runtime(unittest.TestCase):
         data = self.call("start", "--tasks", tasks or self.tasks, *args, expect=expect)
         return Path(data["job_dir"])
 
+    def run_both_judges(self, reply):
+        """Return identical JSON through a native Judge reply and a local reward file."""
+        self.use_judge()
+        script = shutil.copytree(self.asset, self.asset.parent / "script") / "tests/judge.py"
+        script.write_text(
+            "from pathlib import Path\n"
+            f"Path('output/reward.json').write_text({reply!r}, encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        self.env["FIX_JUDGE_REPLY"] = reply
+        job = self.start()
+        del self.env["FIX_JUDGE_REPLY"]
+        return job
+
     def analyze(self, job):
         self.assertFalse((job / "reports").exists())
         cli = self.run.parent / "tianluo-eval-analysis/scripts/analyze.py"
@@ -122,6 +136,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(read(trial / "target/response.json")["text"], "41")
         score = result(parent)
         self.assertEqual((score["grading_mode"], score["verdict"], score["reward"]), ("script", "fail", 0))
+        self.assertEqual(score["judge_metrics"], {"decimal_only": 1})
         self.assertEqual(score["reason"], read(trial / "work/judge/output/reward.json")["reason"])
         self.assertEqual(score["metrics"]["actual_models"], {"target": ["fixture/observed"]})
         self.assertEqual(set(score["metrics"]["token_usage"]), {"target"})
@@ -134,12 +149,46 @@ class Runtime(unittest.TestCase):
         del self.env["TL_FIXTURE"]
         child = Path(self.call("rejudge", "--job", parent)["job_dir"])
         self.assertEqual(result(child)["verdict"], "fail")
+        self.assertEqual(result(child)["judge_metrics"], score["judge_metrics"])
         self.assertEqual(self.events(), events)
         report = self.analyze(child)
         self.assertEqual(report["runtime_type"], "local-python")
         self.assertEqual(report["actual_models"], {})
         self.assertEqual(report["token_usage"], {})
         self.assertEqual(report["grading_modes"], {"script": 1})
+
+    def test_both_judges_keep_custom_metrics_separate_from_runtime_metrics(self):
+        metrics = {"检查数": 12, "delta": -1.5, "reward": 0, "token_usage": 4}
+        reply = json.dumps({
+            "verdict": "fail", "reward": 0.99, "reason": "缺少确认", "judge_metrics": metrics,
+        }, indent=2)
+        job = self.run_both_judges(reply)
+        for task, mode in (("total-001", "judge"), ("script", "script")):
+            score = result(job, task)
+            self.assertEqual(score["grading_mode"], mode)
+            self.assertEqual((score["verdict"], score["reward"], score["reason"]), ("fail", 0.99, "缺少确认"))
+            self.assertEqual(score["judge_metrics"], metrics)
+            self.assertEqual(score["metrics"]["token_usage"]["target"], {"input": 12, "output": 7})
+            trial = job / "trials" / task / "trial-001"
+            self.assertEqual((trial / "work/judge/output/reward.json").exists(), mode == "script")
+        self.assertEqual(self.analyze(job)["average_reward"], 0.99)
+
+        child = Path(self.call("rejudge", "--job", job)["job_dir"])
+        self.assertNotIn("judge_metrics", result(child))
+        self.assertEqual(result(child, "script")["judge_metrics"], metrics)
+        self.assertEqual(result(job)["judge_metrics"], metrics)
+
+    def test_invalid_metric_discards_the_decision_on_both_paths(self):
+        job = self.run_both_judges(
+            '{"verdict":"pass","reward":1,"reason":"ok","judge_metrics":{"count":4,"bad":1e999}}'
+        )
+        for task in ("total-001", "script"):
+            score = result(job, task)
+            self.assertEqual(score["outcome"], "EVALUATION_ERROR")
+            self.assertIn("judge_metrics", score["error"]["message"])
+            self.assertIsNone(score["reward"])
+            self.assertIsNone(score["verdict"])
+            self.assertNotIn("judge_metrics", score)
 
     def test_mixed_scoring_and_changed_rejudge_follow_judge_dir(self):
         other = shutil.copytree(self.asset, self.asset.parent / "other")
@@ -394,6 +443,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(read(rejudged / "status.json")["result_counts"], {"INSUFFICIENT_EVIDENCE": 1})
         self.assertEqual(score["reason"], "不能核实")
         self.assertIsNone(score["reward"])
+        self.assertNotIn("judge_metrics", score)
 
     def test_same_named_skills_are_unique_per_judge_including_repeats_and_rejudge(self):
         self.use_judge()
@@ -714,14 +764,33 @@ class Runtime(unittest.TestCase):
 
 
 class Contracts(unittest.TestCase):
-    def test_judge_single_reply(self):
-        score = validate(parse_reply("fail 0.99 第 2 轮缺少确认"), "full")
+    def test_judge_reply_is_a_single_json_object(self):
+        reply = '{"verdict":"fail",\n"reward":0.99,\n"reason":"第 2 轮缺少确认"}'
+        score = validate(parse_reply(reply), "full")
         self.assertEqual((score["verdict"], score["reward"], score["reason"]), ("fail", 0.99, "第 2 轮缺少确认"))
-        self.assertEqual(parse_reply("insufficient 对话丢失"), {"insufficient": "对话丢失"})
-        for raw in ("", "pass 1", "insufficient", "pass NaN x", "pass 1.1 x", "pass 1 x\nfail 0 y",
-                    "pass 1 x\n补充", "fail -1 x", "说明 pass 1 x", "pass 1e999 x"):
+        self.assertNotIn("judge_metrics", score)
+        self.assertEqual(parse_reply('{"insufficient":"对话丢失"}'), {"insufficient": "对话丢失"})
+        for raw in ("", "pass 1 正确", "insufficient 对话丢失", "null", "[]", "说明 " + reply,
+                    reply + "\n补充", reply + reply, "```json\n" + reply + "\n```",
+                    reply.replace("0.99", '0.99,"reward":1')):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
-                validate(parse_reply(raw), "full")
+                parse_reply(raw)
+
+    def test_custom_metrics_require_unique_nonblank_names_and_finite_numbers(self):
+        prefix = '{"verdict":"pass","reward":1,"reason":"ok","judge_metrics":'
+        valid = {"次数": 0, "precision": 0.5, "change": -2, "large": 10**400}
+        for metrics in (valid, {}):
+            score = validate(parse_reply(prefix + json.dumps(metrics) + "}"), "full")
+            self.assertEqual(score["judge_metrics"], metrics)
+        for raw in (
+            "null", "false", "1", "[]", '"x"', '{"":0}', '{"  ":1}', '{"x":1,"x":2}',
+            '{"x":null}', '{"x":true}', '{"x":false}', '{"x":"1"}', '{"x":[0]}', '{"x":{"y":1}}',
+            '{"x":NaN}', '{"x":Infinity}', '{"x":-Infinity}', '{"x":1e999}', '{"x":-1e999}',
+        ):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                validate(parse_reply(prefix + raw + "}"), "full")
+        with self.assertRaises(ValueError):
+            validate({"insufficient": "无记录", "judge_metrics": {"count": 0}}, "rejudge")
 
     def test_strict_scores(self):
         output = Path(self.enterContext(tempfile.TemporaryDirectory()))

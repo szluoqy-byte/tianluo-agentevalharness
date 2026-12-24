@@ -57,7 +57,7 @@ else:
         emit(type="user", message={"content":[{"type":"tool_result","tool_use_id":"load","is_error":False}]})
     ctx = json.loads(Path("eval-context.json").read_bytes())
     assert json.loads(Path(ctx["response_path"]).read_bytes())["text"] == "小王"
-    text = "pass 1 第 2 轮确认小王"
+    text = json.dumps({"verdict": "pass", "reward": 1, "reason": "第 2 轮确认小王"})
 emit(type="result", subtype="success", result=text, modelUsage={"observed":{}}, usage={"input_tokens":2})
 '''
 
@@ -94,7 +94,8 @@ class CodeAgentCLI(unittest.TestCase):
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("test", encoding="utf-8")
         init = {"type": "system", "subtype": "init", "skills": ["grade"], "session_id": "s"}
-        result = {"type": "result", "subtype": "success", "result": "pass 1 ok", "session_id": "s"}
+        result = {"type": "result", "subtype": "success", "session_id": "s",
+                  "result": '{"verdict":"pass","reward":1,"reason":"ok"}'}
 
         def check(*rows):
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")

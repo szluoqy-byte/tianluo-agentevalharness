@@ -189,7 +189,8 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
             (folder / "exit").write_text("0", encoding="ascii")
 
         self.cli.submit.side_effect = submit
-        self.cli.wait.side_effect = [RecoveryRequired("after submit"), Event("turn_end", "pass 1 ok")]
+        reply = '{"verdict":"pass","reward":1,"reason":"ok","judge_metrics":{"count":3}}'
+        self.cli.wait.side_effect = [RecoveryRequired("after submit"), Event("turn_end", reply)]
         self.cli._loaded = Mock(return_value=True)
         self.cli.export = Mock(return_value=SessionExport({}))
         with self.assertRaisesRegex(RecoveryRequired, "after submit"):
@@ -197,6 +198,7 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         resumed = self.open_trial()
         await resumed.resume()
         self.assertEqual(resumed.result["verdict"], "pass")
+        self.assertEqual(read(resumed.path / "result.json")["judge_metrics"], {"count": 3})
         self.cli.submit.assert_called_once()
         meta, folder, text = self.cli.submit.call_args.args
         self.assertIn(staged.name, text)

@@ -1,6 +1,7 @@
 """Run the selected Judge Script or Judge Agent and validate its decision."""
 
 import asyncio
+import math
 import re
 import shutil
 import uuid
@@ -8,20 +9,15 @@ from pathlib import Path
 
 from ..adapters import judge_skill_name
 from . import environment
-from .store import RecoveryRequired, copy_files, is_link, prompt, read, write
+from .store import RecoveryRequired, copy_files, decode, is_link, prompt, read, write
 
 
 def parse_reply(text: str) -> dict:
-    """Parse only the verified final reply, never infer a verdict from the number."""
-    line = text.strip()
-    if len(line.splitlines()) == 1:
-        fields = line.split(maxsplit=1)
-        if len(fields) == 2 and fields[0].lower() == "insufficient":
-            return {"insufficient": fields[1]}
-        match = re.fullmatch(r"(pass|fail)\s+([0-9]+(?:\.[0-9]+)?|\.[0-9]+)\s+(.+)", line, re.IGNORECASE)
-        if match:
-            return {"verdict": match[1].lower(), "reward": float(match[2]), "reason": match[3]}
-    raise ValueError("Judge 应回复一行判定、分数和依据，或 insufficient 缺证原因")
+    """Apply the same strict JSON decoder as reward.json to the entire final reply."""
+    try:
+        return decode(text)
+    except ValueError as exc:
+        raise ValueError(f"Judge 最终回复须为单个 JSON 对象，{exc}") from exc
 
 
 def validate(info: dict, mode: str) -> dict:
@@ -48,13 +44,26 @@ def validate(info: dict, mode: str) -> dict:
     refs = info.get("evidence", [])
     if not isinstance(refs, list) or any(not isinstance(p, str) for p in refs):
         raise ValueError("evidence 字段必须为字符串列表")
-    return {
+    result = {
         "outcome": "COMPLETED",
         "reward": reward,
         "verdict": verdict,
         "reason": reason,
         "evidence_status": "sufficient",
     }
+    if "judge_metrics" in info:
+        metrics = info["judge_metrics"]
+        if not isinstance(metrics, dict):
+            raise ValueError("judge_metrics 必须是 JSON 对象")
+        for name, value in metrics.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("judge_metrics 的指标名不能为空")
+            if type(value) is int:
+                continue  # Avoid converting arbitrarily large integers to float.
+            if type(value) is not float or not math.isfinite(value):
+                raise ValueError(f"judge_metrics 中的 {name!r} 必须是有限数值")
+        result["judge_metrics"] = metrics
+    return result
 
 
 def _stage_judge(trial, work, name):

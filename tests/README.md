@@ -83,5 +83,5 @@ OpenCode CLI 集成覆盖标准输入、指定目录、文本续聊、工具拒�
 - [单条工单的专用配置](opencode-ticket.json)禁用宿主 Shell，影响 Judge 调用取证脚本。Run 直接执行 `judge.py` 使用本机 Python。在 OpenCode 1.17.8 下用本地固定回复核对过文本追问、合并补答和 Judge 加载路径。真实模型的主动纠正和未知信息处理仍待验收。
 - 默认演示只包含求和和工单。使用 `python3.11 tests/demo.py --count 3 --interrupt` 时增加混合评分，并在模拟用户首次处理问题时中断测试进程。演示只终止自己启动的 Run 进程，恢复后再调用 Analysis。
 - 用 `target/conversation.json` 确认工单的一次合并补答。用 `user/session/session.json` 检查初始化载荷只出现一次。后续判断是否停止是正常交互。
-- 用 `work/judge/output/notice-checks.json` 核对短信原文、长度、订单号、时间字段。再查看 `result.json` 中的分数与依据。工单和短信均无需 Judge 写文件。求和任务应有 `judge.json` 和 `work/judge/output/reward.json`，没有 `judge/session/`。语义判断由测试模型预设，仅验证调用与合成路径。
+- 用 `work/judge/output/notice-checks.json` 核对短信原文、长度、订单号、时间字段。对照试次 `result.json` 中的分数、依据和 `judge_metrics.char_count`。工单和短信由 Judge 直接回复 JSON，无需写评分文件。求和任务应有 `judge.json` 和 `work/judge/output/reward.json`，没有 `judge/session/`。用 `judge_metrics.decimal_only` 单独核对回复格式。语义判断由测试模型预设，仅验证调用与合成路径。
 - 中断恢复和回执检查可单独运行 `python3.11 -m unittest discover -s tests -p test_recovery.py`。这些测试使用内存替身，不创建宿主会话。

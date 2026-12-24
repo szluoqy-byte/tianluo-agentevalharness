@@ -24,6 +24,7 @@ def main(context_path: Path) -> None:
         "reward": int(passed),
         "verdict": "pass" if passed else "fail",
         "reason": "回复为 42" if passed else "去除首尾空白后，回复未严格匹配 42",
+        "judge_metrics": {"decimal_only": int(isinstance(text, str) and text.strip().isdecimal())},
         "evidence": ["target/response.json"],
     })
 

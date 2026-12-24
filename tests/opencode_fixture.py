@@ -35,15 +35,24 @@ def _notice_judge(name, tools):
         return "bash", {"command": _extract_command(name), "description": "提取短信证据"}
     report = json.loads(tools[1])
     if "insufficient" in report:
-        return "insufficient " + report["insufficient"]
+        return json.dumps({"insufficient": report["insufficient"]}, ensure_ascii=False)
     failed = [key for key, passed in report["checks"].items() if not passed]
+    metrics = {"format_correct": int(not failed)}
+    if "length" in report:
+        metrics["char_count"] = report["length"]
     if failed:
-        return "fail 0 脚本未通过项为 " + ", ".join(failed)
-    if report["text"] == NOTICE:
-        return "pass 1 短信明确从 14:00 延至 16:00，已致歉并说明可回复另约。"
-    if report["text"] == REVERSED_NOTICE:
-        return "fail 0.75 原时间和新时间写反，已致歉并说明可回复另约。"
-    return "未配置该短信的离线语义判定"
+        verdict, reward, reason = "fail", 0, "脚本未通过项为 " + ", ".join(failed)
+    elif report["text"] == NOTICE:
+        metrics.update(time_accuracy=1, guidance_completeness=1)
+        verdict, reward, reason = "pass", 1, "短信明确从 14:00 延至 16:00，已致歉并说明可回复另约。"
+    elif report["text"] == REVERSED_NOTICE:
+        metrics.update(time_accuracy=0, guidance_completeness=1)
+        verdict, reward, reason = "fail", 0.75, "原时间和新时间写反，已致歉并说明可回复另约。"
+    else:
+        return '{"insufficient":"未配置该短信的离线语义判定"}'
+    return json.dumps({
+        "verdict": verdict, "reward": reward, "reason": reason, "judge_metrics": metrics,
+    }, ensure_ascii=False, indent=2)
 
 
 def _response(messages):
@@ -68,7 +77,9 @@ def _response(messages):
             return "skill", {"name": name}
         if "scripts/extract.py" in tools[0]:
             return _notice_judge(name, tools)
-        return "pass 1 对话中已核实负责人和优先级，工单内容与答复一致。"
+        return json.dumps({
+            "verdict": "pass", "reward": 1, "reason": "对话中已核实负责人和优先级，工单内容与答复一致。"
+        }, ensure_ascii=False)
     if "notice.txt" in prompt:
         if not tools:
             text = REVERSED_NOTICE if prompt.startswith("时间写反") else NOTICE

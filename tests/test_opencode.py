@@ -247,6 +247,9 @@ class LocalOpenCode(unittest.IsolatedAsyncioTestCase):
         trial = job / "trials/notice-001/trial-001"
         score = json.loads((trial / "result.json").read_bytes())
         self.assertEqual((score["verdict"], score["reward"]), ("fail", 0.75))
+        self.assertEqual(score["judge_metrics"], {
+            "format_correct": 1, "time_accuracy": 0, "guidance_completeness": 1, "char_count": 63,
+        })
         self.assertEqual(json.loads((job / "status.json").read_bytes())["result_counts"], {"fail": 1})
         self.assertIn("写反", score["reason"])
         self.assertEqual([p.name for p in (trial / "work/judge/output").iterdir()], ["notice-checks.json"])

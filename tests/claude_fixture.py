@@ -79,7 +79,9 @@ def _reply(request):
     if judge := next((p for p in prompts if "TL_JUDGE\n" in p), None):
         if not calls:
             return _tool("Skill", skill=requested_judge_skill(judge))
-        return _text("pass 1 对话中已核实负责人和优先级，工单内容与答复一致。")
+        return _text(json.dumps({
+            "verdict": "pass", "reward": 1, "reason": "对话中已核实负责人和优先级，工单内容与答复一致。"
+        }, ensure_ascii=False))
     if any("登录页白屏" in p for p in prompts):
         if not any("小王，P2。" in p for p in prompts):
             return _text(question)

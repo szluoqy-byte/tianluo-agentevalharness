@@ -69,9 +69,12 @@ class FixtureAdapter(CLIAdapter):
             ctx = json.loads((workspace / "eval-context.json").read_bytes())
             assert Path(ctx["instruction_path"]).exists() and Path(ctx["response_path"]).exists()
             assert not (workspace / "tests/judge.py").exists()
-            text = {"missing": "insufficient 不能核实", "bad": "pass 2 越界"}.get(
-                case, "pass 0.75 已确认小王"
-            )
+            score = {"verdict": "pass", "reward": 0.75, "reason": "已确认小王"}
+            if case == "missing":
+                score = {"insufficient": "不能核实"}
+            elif case == "bad":
+                score["reward"] = 2
+            text = os.getenv("FIX_JUDGE_REPLY", json.dumps(score, ensure_ascii=False))
         return Event("turn_end", text)
 
     def verify_skill(self, meta, folder, name):

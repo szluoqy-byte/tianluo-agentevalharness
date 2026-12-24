@@ -52,14 +52,36 @@ py -3 -X utf8 $Run start --tasks $Dataset
 
 Run 在快照中按每条任务的 `judge_dir` 选择评分入口。显式指定目录后不会回退到本地 `tests/`。入口名称大小写须完全一致。若两个入口都不存在，任务校验失败。两种方式可以混跑，共用 `--judge-concurrency` 和 `judge_timeout`（可由 `--judge-timeout` 覆盖）。`work/judge/eval-context.json` 提供证据副本和输出目录的绝对路径。
 
-- **有 `judge.py`**　脚本优先，无需 `SKILL.md`。Run 在 `work/judge/` 用当前 Python 执行评分副本 `tests/judge.py`，唯一参数为上下文文件的绝对路径。脚本拥有最终判分权，不创建 Judge 会话。成功退出后只读 `output/reward.json`，要求有 `verdict`（pass 或 fail）、`reward`（0–1 数值）和非空 `reason`。超时、非零退出或结果缺失、无效均记 `EVALUATION_ERROR`，不补判。
+- **有 `judge.py`**　脚本优先，无需 `SKILL.md`。Run 在 `work/judge/` 用当前 Python 执行评分副本 `tests/judge.py`，唯一参数为上下文文件的绝对路径。脚本拥有最终判分权，不创建 Judge 会话。成功退出后只读 `output/reward.json`。超时、非零退出或结果缺失、无效均记 `EVALUATION_ERROR`，不补判。
 - **无 `judge.py`**　Run 将 `judge-skill/` 复制到宿主的技能目录，以 `tl-judge-<会话 ID 的 32 位十六进制串>` 作为副本目录名和 `SKILL.md` 的 `name`。恢复沿用本次名称，重复执行、重评各用新名称。用例原件、快照和评分资产哈希不受临时名称影响。
 
-Judge Agent 用原生 Skill 工具按临时名称加载规则，按需在宿主权限内运行本 Skill 的 `scripts/extract.py` 等辅助脚本，只回复一行判定、分数和依据。Run 按同一名称核实加载回执并校验回复。仅出现在可用名单中、只用 Read 读取文件、加载其他名称或回复无效均记 `EVALUATION_ERROR`。
-
-确认未交付按业务规则评分。采集失败导致无法判断时，脚本只写 `{"insufficient":"具体缺口"}`，Judge 回复 `insufficient 具体缺口`。完整评测记 `EVALUATION_ERROR`，重评记 `INSUFFICIENT_EVIDENCE`，均不补零。
+Judge Agent 用原生 Skill 工具按临时名称加载规则，按需在宿主权限内运行本 Skill 的 `scripts/extract.py` 等辅助脚本，直接回复评分 JSON，无需写评分文件。Run 按同一名称核实加载回执并校验回复。仅出现在可用名单中、只用 Read 读取文件、加载其他名称或回复无效均记 `EVALUATION_ERROR`。
 
 Run 会从环境脚本和 `judge.py` 的进程环境中移除所有适配器声明的敏感变量。这些脚本以本机用户权限运行，仍能访问本机文件和其他变量，请用独立测试账号。
+
+## 评分 JSON 协议
+
+`judge.py` 写入的 `output/reward.json` 和 Judge Agent 的最终回复都应只包含一个 JSON 对象。可以换行，不能加代码围栏或额外说明。旧的单行文本格式（如 `pass 1 正确`）会导致评分异常。
+
+```json
+{
+  "verdict": "fail",
+  "reward": 0.75,
+  "reason": "短信把 14:00 延至 16:00 写成了 16:00 提前至 14:00。",
+  "judge_metrics": {
+    "format_correct": 1,
+    "time_accuracy": 0,
+    "guidance_completeness": 1,
+    "char_count": 63
+  }
+}
+```
+
+- 必填 `verdict`（`pass` 或 `fail`）、`reward`（0–1 的有限数值）和 `reason`（非空判定依据）。判定、总分和指标的关系由用例决定。Run 不按指标平均或加权，也不根据分数推断是否通过。
+- 可选的 `judge_metrics` 由 `judge.py` 或 `judge-skill/SKILL.md` 直接定义，无需注册。名称为非空且不全为空白的唯一字符串，值为有限整数或小数，可以超出 0–1。布尔指标用 0 或 1。字符串、布尔值、`null`、数组和嵌套对象均不能作为指标值。
+- 示例中的 `char_count` 只记录字数。没有测量的指标直接省略。Run 把已返回的指标原样保存在当前试次 `result.json` 的 `judge_metrics` 中，与耗时、Token 等运行指标 `metrics` 分开。重评只保存本次返回的指标。未提供 `judge_metrics` 时不会添加该字段。
+- 重复键、非法指标或其他评分格式错误会使整条评分记为 `EVALUATION_ERROR`，不保留业务判定、分数或部分指标。
+- 确认未交付按业务规则评分。必要证据采集失败导致无法判断时，两条路径都只返回 `{"insufficient":"具体缺口"}`。完整评测记 `EVALUATION_ERROR`，重评记 `INSUFFICIENT_EVIDENCE`，均不补零。
 
 ## 查询、取消、恢复和重评
 

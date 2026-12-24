@@ -330,7 +330,7 @@ class ClaudeIntegration(unittest.TestCase):
                     elif role == "user":
                         self.assertFalse(init["tools"])
                     elif role == "judge":
-                        self.assertTrue(terminal["result"].startswith("pass 1 "))
+                        self.assertEqual(json.loads(terminal["result"])["verdict"], "pass")
                         self.assertIn(name, init["skills"])
                         self.assertIn("evaluate-local-ticket", init["skills"])
                         for event in map(json.loads, lines):

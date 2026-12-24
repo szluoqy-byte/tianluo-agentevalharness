@@ -24,6 +24,7 @@
 - Run 自动识别当前运行态，只加载匹配的适配器。识别冲突时会停止。宿主等待或后台托管同一进程，返回 Job 路径、进度、通过、失败、异常和清理情况。可继续在会话里查询、取消或恢复。
 - **脚本判分**　评分目录下的 `judge.py` 是框架级保留入口。存在时，Run 用本机 Python 直接执行，由脚本最终判分，无需 Skill 和 Judge Agent。脚本异常或评分无效时记评分异常，不补判。
 - **Agent 判分**　没有 `judge.py` 时，Run 为每个 Judge 会话复制 `judge-skill/` 并分配唯一临时名称。不同用例可以使用相同的 Skill 名称。Judge Agent 原生加载副本，按需调用辅助脚本，给出判定、分数和依据。Run 核实加载回执，无法核实时不计业务分。
+- **自定义指标**　脚本和 Judge Agent 共用[评分 JSON 协议](skills/tianluo-eval-run/references/usage.md#评分-json-协议)。在用例中直接定义 `judge_metrics`，如改期时间准确性、短信字数。Run 将其保存在每个试次的 `result.json` 中，指标如何影响总分由用例决定。
 
 **利用已有结果**可以减少重复调用。
 

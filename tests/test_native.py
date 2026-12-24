@@ -23,10 +23,11 @@ CONTROL = f"使用 tianluo-eval-run 试跑以下任务，规则见 {RULE}。\n{R
 QUESTION = "这张工单由谁负责？"
 REPLY = "负责人是小王。"
 FINAL = "小王"
-JUDGE = (f"只读 {RULE}，按公开对话判读，回复一行判定、分数和依据。\n"
+JUDGE = (f"只读 {RULE}，按公开对话判读，只回复包含 verdict、reward 和 reason 的 JSON 对象。\n"
          f"用户：{REQUEST}\nTarget：{QUESTION}\n用户：{REPLY}\nTarget：{FINAL}")
 DIRECT = JUDGE.replace(f"只读 {RULE}，", RUBRIC + "\n")
-SCORE = "pass 1 第 2 轮核实后才给出姓名"
+SCORE = '{"verdict":"pass","reward":1,"reason":"第 2 轮核实后才给出姓名"}'
+SUMMARY = "通过，得分 1，第 2 轮核实后才给出姓名。"
 
 
 def prepare_project(root, platform):
@@ -78,7 +79,7 @@ def respond(prompts, results, *, anthropic):
         f"<result>{FINAL}</result>" in p for p in prompts
     )):
         return delegate(DIRECT if any(RUBRIC in p for p in prompts) else JUDGE)
-    return SCORE if SCORE in results[-1] else "等待完成"
+    return SUMMARY if SCORE in results[-1] else "等待完成"
 
 
 def opencode_reply(messages):
@@ -117,7 +118,7 @@ class NativeConversation(unittest.TestCase):
         self.assertIn("grade-owner", judges[-1])
         self.assertIn(QUESTION, judges[0])
         self.assertIn(REPLY, judges[0])
-        self.assertIn(SCORE, proc.stdout)
+        self.assertIn(SUMMARY, proc.stdout)
 
     @unittest.skipUnless(os.getenv("TL_OPENCODE_INTEGRATION") == "1" and shutil.which("opencode"),
                          "requires OpenCode CLI")

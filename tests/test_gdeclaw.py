@@ -103,7 +103,7 @@ class Console(BaseHTTPRequestHandler):
                     plugin("plugin_call", name="Skill", arguments=json.dumps({"skill": name})),
                     plugin("plugin_call_output", output=str(skill) if server.receipt else "unrelated"),
                 ])
-                text = "pass 1 已核实负责人"
+                text = json.dumps({"verdict": "pass", "reward": 1, "reason": "已核实负责人"}, ensure_ascii=False)
             elif sid.startswith("tianluo-user-"):
                 text = next(server.answers) if server.answers else ("reply 小王" if not history else "stop")
             elif server.ticket:
