@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-from cli_environment import isolated_environment, temporary_project
+from cli_environment import isolated_environment, requested_judge_skill, temporary_project
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/tianluo-eval-run/scripts"))
@@ -395,6 +395,29 @@ class Runtime(unittest.TestCase):
         self.assertEqual(score["reason"], "不能核实")
         self.assertIsNone(score["reward"])
 
+    def test_same_named_skills_are_unique_per_judge_including_repeats_and_rejudge(self):
+        self.use_judge()
+        other = shutil.copytree(self.asset, self.asset.parent / "other")
+        for task in (self.asset, other):
+            skill = task / "tests/judge-skill"
+            (skill / "scripts/extract.py").write_text(task.name, encoding="utf-8")
+        parent = self.start("--repeat", "2", "--judge-concurrency", "4")
+        child = Path(self.call("rejudge", "--job", parent)["job_dir"])
+        names = set()
+        for job in (parent, child):
+            self.assertEqual(read(job / "status.json")["result_counts"], {"pass": 4})
+            for trial in (job / "trials").glob("*/trial-*"):
+                prompt = (trial / "judge/session/turn-001/prompt.txt").read_text(encoding="utf-8")
+                name = requested_judge_skill(prompt)
+                self.assertNotIn("grade-sum", prompt)
+                self.assertNotIn(name, names)
+                names.add(name)
+                staged, = (trial / "work/judge/.fixture/skills").iterdir()
+                self.assertEqual(staged.name, name)
+                self.assertIn(f"name: {name}\n", (staged / "SKILL.md").read_text(encoding="utf-8"))
+                self.assertEqual((staged / "scripts/extract.py").read_text(encoding="utf-8"), trial.parent.name)
+        self.assertEqual(len(names), 8)
+
     def test_partial_rejudge_and_immutability(self):
         self.use_judge()
         parent = self.start("--repeat", "3")
@@ -484,8 +507,12 @@ class Runtime(unittest.TestCase):
         instruction = "请计算 17 + 25。\r\n只回复数字。\r\n"
         (self.asset / "instruction.md").write_bytes(instruction.encode("utf-8-sig"))
         entry = self.asset / "tests/judge-skill/SKILL.md"
-        canonical = entry.read_text(encoding="utf-8-sig")
+        canonical = (
+            "---\ndescription: 保留 grade-sum\nname: 'grade-sum'\n---\n"
+            "检查最终回答是否为 42。\nname: grade-sum\n"
+        )
         entry.write_text(canonical, encoding="utf-8-sig", newline="\r\n")
+        original = entry.read_bytes()
         work = self.root / "中文 workspace"
         work.mkdir()
         self.env.update(PYTHONIOENCODING="cp936", PYTHONUTF8="0")
@@ -496,9 +523,11 @@ class Runtime(unittest.TestCase):
         self.assertEqual((trial / "target/instruction.md").read_bytes(), instruction.encode())
         self.assertEqual((trial / "work/judge/input/instruction.md").read_bytes(), instruction.encode())
         snapshot = job / "snapshot/tasks/total-001/tests/judge-skill/SKILL.md"
-        self.assertEqual(snapshot.read_bytes(), entry.read_bytes())
-        staged = trial / "work/judge/.fixture/skills/grade-sum/SKILL.md"
-        self.assertEqual(staged.read_bytes(), canonical.encode())
+        self.assertEqual(snapshot.read_bytes(), original)
+        self.assertEqual(entry.read_bytes(), original)
+        staged, = (trial / "work/judge/.fixture/skills").iterdir()
+        expected = canonical.replace("name: 'grade-sum'", f"name: {staged.name}")
+        self.assertEqual((staged / "SKILL.md").read_bytes(), expected.encode())
         self.assertEqual(result(job)["evidence_path"], "trials/total-001/trial-001/target/evidence.json")
         self.assertEqual(list((trial / "target/artifacts/nested").iterdir()), [])
         self.assertTrue((trial / "target/artifacts/answer.txt").is_file())

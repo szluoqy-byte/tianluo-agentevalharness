@@ -48,10 +48,12 @@ elif user:
     assert prompt.startswith("TL_USER") and args[args.index("--tools")+1] == ""
     text = "reply 小王" if first else "stop"
 else:
-    assert skills == ["grade-owner"] and "grade-owner" in prompt
+    name = "tl-judge-" + sid.replace("-", "")
+    assert skills == [name] and name in prompt and "grade-owner" not in prompt
+    assert f"name: {name}\n" in (Path(".cac/skills") / name / "SKILL.md").read_text(encoding="utf-8")
     if not os.getenv("LIST_ONLY"):
         emit(type="assistant", message={"content":[{"type":"tool_use","name":"Skill","id":"load",
-             "input":{"skill":skills[0]}}]})
+             "input":{"skill":os.getenv("REQUESTED_SKILL", skills[0])}}]})
         emit(type="user", message={"content":[{"type":"tool_result","tool_use_id":"load","is_error":False}]})
     ctx = json.loads(Path("eval-context.json").read_bytes())
     assert json.loads(Path(ctx["response_path"]).read_bytes())["text"] == "小王"
@@ -144,6 +146,14 @@ class CodeAgentCLI(unittest.TestCase):
         self.assertFalse((trial / "target/artifacts/.cac").exists())
         self.assertEqual(result["metrics"]["token_usage"]["target"], {"input_tokens": 4})
         self.assertEqual(result["metrics"]["actual_models"]["judge"], ["observed"])
+
+    def test_successful_call_to_original_name_cannot_score(self):
+        os.environ["REQUESTED_SKILL"] = "grade-owner"
+        job, status = execute(self.cli_job())
+        self.assertEqual(status["result_counts"], {"EVALUATION_ERROR": 1})
+        result = read(job / "trials/owner-001/trial-001/result.json")
+        self.assertIn("未核实", result["error"]["message"])
+        self.assertIsNone(result["reward"])
 
     def test_init_alone_preserves_evidence_for_rejudge(self):
         os.environ["LIST_ONLY"] = "1"

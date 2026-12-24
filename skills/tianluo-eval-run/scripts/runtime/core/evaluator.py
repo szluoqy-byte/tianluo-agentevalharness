@@ -6,6 +6,7 @@ import shutil
 import uuid
 from pathlib import Path
 
+from ..adapters import judge_skill_name
 from . import environment
 from .store import RecoveryRequired, copy_files, is_link, prompt, read, write
 
@@ -56,7 +57,7 @@ def validate(info: dict, mode: str) -> dict:
     }
 
 
-def _stage_judge(trial, work):
+def _stage_judge(trial, work, name):
     task = trial.task
     source_dir = task.judge_dir / "judge-skill"
     if task.grading_mode == "script":
@@ -65,12 +66,14 @@ def _stage_judge(trial, work):
             raise ValueError("评分资产含无法复制的文件")
         return scripts / "judge.py"
 
-    skill = trial.adapter.skill_directory(work, task.judge_skill_name)
+    skill = trial.adapter.skill_directory(work, name)
 
     def copy_skill(source, destination):
         # Some host parsers expect "---" at byte zero. Keep raw bytes in the snapshot.
         if Path(source) == source_dir / "SKILL.md":
             text = Path(source).read_text(encoding="utf-8-sig")
+            # The loader requires exactly one top-level name in the YAML header.
+            text = re.sub(r"(?m)^name:.*$", f"name: {name}", text, count=1)
             Path(destination).write_text(text, encoding="utf-8", newline="\n")
         else:
             shutil.copy2(source, destination)
@@ -79,14 +82,14 @@ def _stage_judge(trial, work):
     return skill / "SKILL.md"
 
 
-def stage(trial):
+def stage(trial, name=None):
     """Both scoring paths use private copies and the same evidence context."""
     task = trial.task
     work = trial.cwd("judge")
     if is_link(work) or is_link(work / "output"):
         raise ValueError("评分工作目录和输出目录不能是链接")
     work.mkdir(parents=True, exist_ok=True)
-    entry = _stage_judge(trial, work)
+    entry = _stage_judge(trial, work, name)
     evidence = work / "input"
     copy_files(trial.path / "target", evidence)
     output = work / "output"
@@ -153,10 +156,10 @@ async def _judge_script(trial):
 
 
 async def _judge_agent(trial):
+    name = judge_skill_name(trial.judge_session_id())
     if "judge" not in trial.state["sessions"]:
-        await asyncio.to_thread(stage, trial)
+        await asyncio.to_thread(stage, trial, name)
     instructions = prompt("judge")
-    name = trial.task.judge_skill_name
     reply = await trial.ask("judge", f"TL_JUDGE\n用原生 Skill 工具加载 {name}。{instructions}")
     if not await asyncio.to_thread(
         trial.adapter.verify_skill, trial.state["sessions"]["judge"], trial.turn("judge"), name

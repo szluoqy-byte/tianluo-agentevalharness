@@ -72,6 +72,15 @@ class Trial:
         if (self.job / "cancel.json").exists():
             raise Cancelled("用户已请求取消")
 
+    def judge_session_id(self):
+        """Reserve the ID before staging, without marking a turn as submitted."""
+        if "judge" in self.state["sessions"]:
+            return self.state["sessions"]["judge"]["id"]
+        if "pending_judge_id" not in self.state:
+            self.state["pending_judge_id"] = str(uuid.uuid4())
+            self.checkpoint()
+        return self.state["pending_judge_id"]
+
     async def ask(self, role, text, *, followup=False):
         """Persist each submission before sending, including a private format follow-up."""
         self.check_cancel()
@@ -79,8 +88,9 @@ class Trial:
         work = self.cwd(role)
         if role not in sessions:
             work.mkdir(parents=True, exist_ok=True)
+            sid = self.state.pop("pending_judge_id") if role == "judge" else str(uuid.uuid4())
             sessions[role] = {
-                "id": str(uuid.uuid4()), "role": role, "directory": str(work), "count": 0,
+                "id": sid, "role": role, "directory": str(work), "count": 0,
             }
         meta = sessions[role]
         position = len(self.state.get("messages", []))

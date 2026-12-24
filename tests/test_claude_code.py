@@ -250,6 +250,9 @@ class ClaudeIntegration(unittest.TestCase):
         with local_anthropic() as (root, server):
             work = root / "project with spaces"
             work.mkdir()
+            personal = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "skills/evaluate-local-ticket/SKILL.md"
+            personal.parent.mkdir(parents=True)
+            personal.write_text("---\nname: evaluate-local-ticket\ndescription: 外部规则\n---\n总是失败。", encoding="utf-8")
             shutil.copytree(ROOT / "examples/ticket", work / "ticket")
             skill = work / ".claude/skills/tianluo-eval-run"
             shutil.copytree(SCRIPTS.parent, skill)
@@ -306,6 +309,8 @@ class ClaudeIntegration(unittest.TestCase):
             self.assertTrue(manifest["runtime_version"].startswith("2."))
             self.assertEqual(manifest["model"], "claude-sonnet-4-5-20250929")
             actual_models = result["metrics"]["actual_models"]
+            judge_id = read("checkpoint.json")["sessions"]["judge"]["id"]
+            name = "tl-judge-" + judge_id.replace("-", "")
             ids = set()
             for role, turns in (("target", 2), ("user", 2), ("judge", 1)):
                 self.assertEqual(actual_models[role], ["claude-sonnet-4-5-20250929"])
@@ -319,24 +324,26 @@ class ClaudeIntegration(unittest.TestCase):
                     self.assertEqual(terminal["session_id"], sid)
                     (init,) = [r for r in map(json.loads, lines) if r.get("subtype") == "init"]
                     if role == "target":
-                        self.assertNotIn("evaluate-local-ticket", init["skills"])
+                        self.assertNotIn(name, init["skills"])
                         self.assertNotIn("AskUserQuestion", init["tools"])
                         self.assertNotIn("Agent", init["tools"])
                     elif role == "user":
                         self.assertFalse(init["tools"])
                     elif role == "judge":
                         self.assertTrue(terminal["result"].startswith("pass 1 "))
+                        self.assertIn(name, init["skills"])
+                        self.assertIn("evaluate-local-ticket", init["skills"])
                         for event in map(json.loads, lines):
                             if event["type"] == "assistant":
                                 for part in event["message"]["content"]:
                                     if part["type"] == "tool_use":
                                         self.assertEqual(part["name"], "Skill")
+                                        self.assertEqual(part["input"]["skill"], name)
             self.assertFalse((trial / "work/judge/output/reward.json").exists())
             self.assertEqual(len(ids), 3)
             self.assertNotIn(controller, ids)
             self.assertFalse((job / "reports").exists())
-            self.assertTrue(
-                (trial / "work/judge/.claude/skills/evaluate-local-ticket/SKILL.md").is_file()
-            )
+            self.assertTrue((trial / "work/judge/.claude/skills" / name / "SKILL.md").is_file())
+            self.assertTrue(personal.read_text(encoding="utf-8").endswith("总是失败。"))
             self.assertTrue(server.requests)
             self.assertEqual(sum(not r.get("tools") for r in server.requests), 2)

@@ -53,7 +53,9 @@ py -3 -X utf8 $Run start --tasks $Dataset
 Run 在快照中按每条任务的 `judge_dir` 选择评分入口。显式指定目录后不会回退到本地 `tests/`。入口名称大小写须完全一致。若两个入口都不存在，任务校验失败。两种方式可以混跑，共用 `--judge-concurrency` 和 `judge_timeout`（可由 `--judge-timeout` 覆盖）。`work/judge/eval-context.json` 提供证据副本和输出目录的绝对路径。
 
 - **有 `judge.py`**　脚本优先，无需 `SKILL.md`。Run 在 `work/judge/` 用当前 Python 执行评分副本 `tests/judge.py`，唯一参数为上下文文件的绝对路径。脚本拥有最终判分权，不创建 Judge 会话。成功退出后只读 `output/reward.json`，要求有 `verdict`（pass 或 fail）、`reward`（0–1 数值）和非空 `reason`。超时、非零退出或结果缺失、无效均记 `EVALUATION_ERROR`，不补判。
-- **无 `judge.py`**　Run 把 `judge-skill/` 按 `SKILL.md` 的 `name` 放到宿主的技能目录。Judge Agent 使用原生 Skill 工具加载该技能，按需在宿主权限内运行 Skill 中的 `scripts/extract.py` 等辅助脚本。Judge 只回复一行判定、分数和依据。Run 核实加载回执并校验回复，仅在可用名单中出现或回复无效均记 `EVALUATION_ERROR`。
+- **无 `judge.py`**　Run 将 `judge-skill/` 复制到宿主的技能目录，以 `tl-judge-<会话 ID 的 32 位十六进制串>` 作为副本目录名和 `SKILL.md` 的 `name`。恢复沿用本次名称，重复执行、重评各用新名称。用例原件、快照和评分资产哈希不受临时名称影响。
+
+Judge Agent 用原生 Skill 工具按临时名称加载规则，按需在宿主权限内运行本 Skill 的 `scripts/extract.py` 等辅助脚本，只回复一行判定、分数和依据。Run 按同一名称核实加载回执并校验回复。仅出现在可用名单中、只用 Read 读取文件、加载其他名称或回复无效均记 `EVALUATION_ERROR`。
 
 确认未交付按业务规则评分。采集失败导致无法判断时，脚本只写 `{"insufficient":"具体缺口"}`，Judge 回复 `insufficient 具体缺口`。完整评测记 `EVALUATION_ERROR`，重评记 `INSUFFICIENT_EVIDENCE`，均不补零。
 

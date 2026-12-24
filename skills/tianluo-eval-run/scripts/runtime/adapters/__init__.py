@@ -5,11 +5,17 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from dataclasses import dataclass
 from functools import cache
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
+
+
+def judge_skill_name(session_id: str) -> str:
+    """A portable name shared by staging, native loading and catalog cleanup."""
+    return f"tl-judge-{uuid.UUID(session_id).hex}"
 
 
 @dataclass(frozen=True)

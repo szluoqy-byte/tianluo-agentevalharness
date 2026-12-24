@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from cli_environment import PYTHON, isolated_environment, temporary_project
+from cli_environment import PYTHON, isolated_environment, requested_judge_skill, temporary_project
 
 RUN_COMMAND = f"{PYTHON} -B .claude/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
 HOST_PROMPT = "请用天罗 Run 技能评测 ticket 目录。"
@@ -76,9 +76,9 @@ def _reply(request):
         if question in user:
             return _text("reply 小王，P2。")
         return _text("stop")
-    if any("TL_JUDGE\n" in p for p in prompts):
+    if judge := next((p for p in prompts if "TL_JUDGE\n" in p), None):
         if not calls:
-            return _tool("Skill", skill="evaluate-local-ticket")
+            return _tool("Skill", skill=requested_judge_skill(judge))
         return _text("pass 1 对话中已核实负责人和优先级，工单内容与答复一致。")
     if any("登录页白屏" in p for p in prompts):
         if not any("小王，P2。" in p for p in prompts):

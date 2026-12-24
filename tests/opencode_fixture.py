@@ -11,11 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from cli_environment import PYTHON, isolated_environment, temporary_project
+from cli_environment import PYTHON, isolated_environment, requested_judge_skill, temporary_project
 
 HOST_PROMPT = "TL_HOST_START_TICKET"
 HOST_COMMAND = f"{PYTHON} .opencode/skills/tianluo-eval-run/scripts/run.py start --tasks ticket"
-EXTRACT = f"{PYTHON} .opencode/skills/grade-notice/scripts/extract.py eval-context.json"
 NOTICE = (
     "您好，订单 A102 的取货时间由今天 14:00 延至 16:00。"
     "给您带来不便，十分抱歉。如新时间不便，请回复短信另约。"
@@ -27,11 +26,13 @@ def _write(filename, data):
     return "write", {"filePath": filename, "content": json.dumps(data, ensure_ascii=False)}
 
 
-def _notice_judge(tools):
-    if not tools:
-        return "skill", {"name": "grade-notice"}
+def _extract_command(name):
+    return f"{PYTHON} .opencode/skills/{name}/scripts/extract.py eval-context.json"
+
+
+def _notice_judge(name, tools):
     if len(tools) == 1:
-        return "bash", {"command": EXTRACT, "description": "提取短信证据"}
+        return "bash", {"command": _extract_command(name), "description": "提取短信证据"}
     report = json.loads(tools[1])
     if "insufficient" in report:
         return "insufficient " + report["insufficient"]
@@ -62,10 +63,11 @@ def _response(messages):
             return "reply 小王，P2。"
         return "stop"
     if prompt.startswith("TL_JUDGE"):
-        if "grade-notice" in prompt:
-            return _notice_judge(tools)
+        name = requested_judge_skill(prompt)
         if not tools:
-            return "skill", {"name": "evaluate-local-ticket"}
+            return "skill", {"name": name}
+        if "scripts/extract.py" in tools[0]:
+            return _notice_judge(name, tools)
         return "pass 1 对话中已核实负责人和优先级，工单内容与答复一致。"
     if "notice.txt" in prompt:
         if not tools:
@@ -147,7 +149,7 @@ def local_opencode():
                 "bash": {
                     "*": "ask",
                     HOST_COMMAND: "allow",
-                    EXTRACT: "allow",
+                    _extract_command("tl-judge-*"): "allow",
                 }
             },
             "enabled_providers": ["test"],

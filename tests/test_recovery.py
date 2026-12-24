@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/tianluo-eval-run/scripts"))
-from runtime.adapters import Event
+from runtime.adapters import Event, SessionExport
 from runtime.adapters.cli import CLIAdapter
 from runtime.core import dialogue, environment, scheduler
 from runtime.core.store import RecoveryRequired, read, write
@@ -161,6 +161,47 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         ):
             await adapter.wait(meta, folder, cancel)
         self.assertEqual([c.args[0] for c in sleep.await_args_list], [0.1, 0.2, 0.4, 0.8, 1, 1])
+
+    async def test_judge_keeps_staged_skill_identity_before_and_after_submission(self):
+        self.task.grading_mode = "judge"
+        self.task.judge_timeout = 300
+        self.task.path = self.job / "snapshot/tasks/local"
+        self.task.judge_dir = self.task.path / "tests"
+        source = self.task.judge_dir / "judge-skill"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text("---\nname: grade\ndescription: test\n---\nok", encoding="utf-8")
+        (self.trial.path / "target").mkdir()
+        self.cli.private_dir = ".test"
+        self.trial.checkpoint()
+        self.trial.save("EVALUATION_QUEUED")
+        with (
+            patch.object(self.trial, "ask", side_effect=RecoveryRequired("before submit")),
+            self.assertRaisesRegex(RecoveryRequired, "before submit"),
+        ):
+            await self.trial.resume()
+        staged, = (self.trial.cwd("judge") / ".test/skills").iterdir()
+        self.cli.submit.assert_not_called()
+
+        def submit(meta, folder, text):
+            folder.mkdir(parents=True)
+            (folder / "prompt.txt").write_text(text, encoding="utf-8", newline="")
+            (folder / "started").write_text(self.cli.receipt_id(meta), encoding="ascii")
+            (folder / "exit").write_text("0", encoding="ascii")
+
+        self.cli.submit.side_effect = submit
+        self.cli.wait.side_effect = [RecoveryRequired("after submit"), Event("turn_end", "pass 1 ok")]
+        self.cli._loaded = Mock(return_value=True)
+        self.cli.export = Mock(return_value=SessionExport({}))
+        with self.assertRaisesRegex(RecoveryRequired, "after submit"):
+            await self.open_trial().resume()
+        resumed = self.open_trial()
+        await resumed.resume()
+        self.assertEqual(resumed.result["verdict"], "pass")
+        self.cli.submit.assert_called_once()
+        meta, folder, text = self.cli.submit.call_args.args
+        self.assertIn(staged.name, text)
+        self.assertEqual(list(staged.parent.iterdir()), [staged])
+        self.cli._loaded.assert_called_once_with(folder / "events.jsonl", meta["id"], staged.name, staged)
 
     async def test_resume_judge_script_requires_matching_exit_receipt_even_if_reward_exists(self):
         self.task.grading_mode = "script"

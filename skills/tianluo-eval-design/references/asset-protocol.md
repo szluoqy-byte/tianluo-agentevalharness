@@ -72,4 +72,4 @@ cleanup = "../../shared/environment/scripts/cleanup.py"
 评分目录根部的 `judge.py` 是保留入口，大小写须完全一致。两个入口并存时脚本优先，Review 提示 `judge-skill/` 未生效。两者均缺失时任务无效。
 
 - **脚本直接给分**　Run 在 `work/judge/` 用本机 Python 执行 `tests/judge.py`，唯一参数是 `eval-context.json` 的绝对路径。把依赖放在 `judge.py` 旁，用 `__file__` 定位。Run 不复制闲置的 `judge-skill/` 到脚本工作目录。脚本读取 `response_path`、`artifacts_path`、可选的 `conversation_path` 等证据，向 `output_dir/reward.json` 写入 `verdict`（pass 或 fail）、`reward`（0 到 1）和非空 `reason`。必要证据采集失败时仅写 `{"insufficient":"具体缺口"}`。业务失败也应正常退出。非零退出或输出无效会导致评分异常，不启动 Judge Agent。
-- **Agent 判分**　把取证脚本和参考资料放在 `judge-skill/scripts/` 和 `judge-skill/references/`。Judge Agent 原生加载 Judge Skill，按需在宿主权限内调用 `scripts/extract.py` 等辅助脚本。写清参数、提取的事实与语义判断如何合成分数。Judge Agent 直接回复结论，无需转抄脚本结果。
+- **Agent 判分**　不同任务的 Skill 可以同名。完整 Job 会为每个 Judge 会话的副本分配临时名称。把取证脚本和参考资料放在 `judge-skill/scripts/` 和 `judge-skill/references/`，在规则里用相对本 Skill 目录的路径，如 `scripts/extract.py`，避免写死安装目录或技能名。Judge Agent 原生加载 Judge Skill，按需在宿主权限内调用辅助脚本。写清参数、提取的事实与语义判断如何合成分数。Judge Agent 直接回复结论，无需转抄脚本结果。

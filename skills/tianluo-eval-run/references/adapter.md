@@ -36,6 +36,7 @@ CLI 可继承 [CLIAdapter](../scripts/runtime/adapters/cli/__init__.py)，实现
 - `submit(meta, folder, text)` 提交一次并保存原文及回执。`confirm(meta, folder)` 核对会话和轮次，不能确认时抛出 `RecoveryRequired`，禁止重发。
 - 异步 `wait(meta, folder, check_cancel)` 响应取消，普通回复返回 `Event("turn_end", text)`。异步 `stop(meta, folder)` 确认停止。禁止代批或把工具请求、权限审批转交模拟用户。
 - 仅在 Target 的 `meta["can_reply"]` 为真且宿主已停在可续聊的公开提问时，可返回 `Event("question", text)`。核实本轮和原会话，只转述题面及可见选项。已超时或无法核实则报异常。
-- `skill_directory(workspace, name)` 返回评分规则的暂存位置。`verify_skill(meta, folder, name)` 核对本次会话指定 Skill 的调用和成功回执。有路径回执时匹配快照，只有可用名单时返回 `False`。`export(meta, dest)` 保存会话并返回 `SessionExport`。
+- `skill_directory(workspace, name)` 返回评分规则的暂存位置。`name` 是 Run 为 Judge 会话分配的临时名称，已用于副本的 YAML 头和加载指令。共享目录适配器可用 `from . import judge_skill_name` 引入公共函数，按 `judge_skill_name(meta["id"])` 发布和清理本次副本。
+- `verify_skill(meta, folder, name)` 核对本次会话按临时名称发起的调用和成功回执。有路径回执时匹配实际发布目录，只有可用名单时返回 `False`。`export(meta, dest)` 保存会话并返回 `SessionExport`。
 
 用 `python3.11 scripts/run.py adapters demo` 核对说明。在临时项目检查一次新建、续聊、权限拒绝、中断恢复和重评。适配器负责宿主交互，Agent 判分时由 Judge Agent 原生加载 Judge Skill。生效评分目录有 `judge.py` 时，Run 跳过 Judge 会话和原生 Skill 加载，直接执行脚本。

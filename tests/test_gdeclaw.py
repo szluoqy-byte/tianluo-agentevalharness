@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from cli_environment import isolated_environment
+from cli_environment import isolated_environment, requested_judge_skill
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/tianluo-eval-run/scripts"
@@ -83,11 +82,14 @@ class Console(BaseHTTPRequestHandler):
             server.inputs.append((sid, blocks))
             status = server.status
             if sid.startswith("tianluo-judge-"):
-                name = re.search(r"加载 ([-a-z0-9]+)。", prompt)[1]
+                name = requested_judge_skill(prompt)
                 skill = server.root / "skills" / name
-                assert name.startswith("tl-") and read(server.root / "skill.json")["skills"][name]["enabled"]
+                assert name == "tl-judge-" + sid.removeprefix("tianluo-judge-").replace("-", "")
+                assert read(server.root / "skill.json")["skills"][name]["enabled"]
                 assert f"name: {name}\n" in (skill / "SKILL.md").read_text(encoding="utf-8")
                 path = Path(blocks[1]["text"].split("为 ")[1].split("，")[0])
+                staged = path.parent / ".gdeclaw/skills" / name / "SKILL.md"
+                assert staged.read_bytes() == (skill / "SKILL.md").read_bytes()
                 context = read(path)
                 if server.ticket:
                     assert read(Path(context["artifacts_path"]) / "ticket.json") == TICKET

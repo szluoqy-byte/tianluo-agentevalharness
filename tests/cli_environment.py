@@ -1,10 +1,15 @@
 """Keep integration tests on the local fixture, including on native Windows."""
 
 import os
+import re
 import shutil
 import tempfile
 import time
 from contextlib import contextmanager
+
+
+def requested_judge_skill(prompt):
+    return re.search(r"加载 (tl-judge-[0-9a-f]{32})。", prompt)[1]
 
 
 @contextmanager

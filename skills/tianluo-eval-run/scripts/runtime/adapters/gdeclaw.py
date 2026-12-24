@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from ..core.store import RecoveryRequired, is_link, read, write, writer
-from . import Adapter, Event, SessionExport
+from . import Adapter, Event, SessionExport, judge_skill_name
 
 BASE = "TL_GDECLAW_URL"
 TOKEN = "TL_GDECLAW_TOKEN"
@@ -187,11 +187,12 @@ class GDEClawAdapter(Adapter):
             conn.close()
 
     def _published(self, meta):
-        return self.root / "skills" / ("tl-" + _identifier(meta["id"]))
+        return self.root / "skills" / judge_skill_name(meta["id"])
 
-    def _publish(self, meta, source):
+    def _publish(self, meta):
         """Only the Judge may publish a uniquely named copy in the shared Skill catalog."""
         dest = self._published(meta)
+        source = self.skill_directory(Path(meta["directory"]), dest.name)
         path = self.root / "skill.json"
         with writer(self.root):
             present = path.exists() or is_link(path)
@@ -203,10 +204,6 @@ class GDEClawAdapter(Adapter):
             dest.mkdir(parents=True)
             try:
                 shutil.copytree(source, dest, dirs_exist_ok=True)
-                entry = dest / "SKILL.md"
-                text = re.sub(r"^name:.*$", f"name: {dest.name}", entry.read_text(encoding="utf-8"),
-                              count=1, flags=re.MULTILINE)
-                entry.write_text(text, encoding="utf-8", newline="\n")
                 skills[dest.name] = {"enabled": True, "channels": ["all"]}
                 write(path, manifest)
             except BaseException:
@@ -242,9 +239,7 @@ class GDEClawAdapter(Adapter):
         content = [{"type": "text", "text": text}]
         receipt = {"session_id": sid, "receipt": self.receipt_id(meta)}
         if meta["role"] == "judge":
-            source, = (work / self.private_dir / "skills").iterdir()
-            dest, receipt["created"] = self._publish(meta, source)
-            content[0]["text"] = text.replace(f" {source.name}。", f" {dest.name}。", 1)
+            dest, receipt["created"] = self._publish(meta)
             content.append({"type": "text", "text": f"本次评估上下文为 {work / 'eval-context.json'}，Skill 目录为 {dest}。"})
         elif meta["role"] == "target" and meta["count"] == 1:
             # The console API has no per-chat process cwd. Keep the request itself verbatim.
