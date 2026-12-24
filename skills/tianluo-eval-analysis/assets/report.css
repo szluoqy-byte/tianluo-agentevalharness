@@ -33,6 +33,10 @@ td:first-child { min-width: 130px }
 }
 .judge-metrics { min-width: 175px; font-size: 13px; overflow-wrap: anywhere }
 .judge-metrics summary { cursor: pointer; font-weight: 600; color: var(--accent) }
+.probability { display: grid; grid-template-columns: minmax(80px, 1fr) 60px; align-items: center; text-align: right; max-width: 340px }
+.probability span { background: #e1ece9; border-radius: 4px; overflow: hidden }
+.probability i { display: block; height: 8px; background: var(--accent) }
+td:nth-child(3) .probability i { background: #3666a1 }
 tr:hover { background: #f2f7f4 }
 .ok, a { color: var(--accent); font-weight: 600 }
 .bad { color: #a8430c; font-weight: 600 }
@@ -47,6 +51,8 @@ a { text-underline-offset: 3px }
   table { font-size: 9pt; table-layout: fixed }
   th, td { padding: 4px; white-space: normal; min-width: 0 !important }
   .judge-metrics { min-width: 0; font-size: inherit }
+  .probability { display: inline }
+  .probability span { display: none }
   tr { break-inside: avoid }
   h2, h3 { break-after: avoid }
 }

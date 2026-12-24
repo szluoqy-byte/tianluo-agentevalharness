@@ -258,7 +258,7 @@ def load_job(root):
     ]
     # Only publish the fields needed for analysis. Keep paths and CLI identity private.
     metadata = {k: manifest.get(k) for k in (
-        "job_id", "runtime_type", "runtime_version", "created_at", "parent_job_id", "mode", "model",
+        "job_id", "runtime_type", "runtime_version", "created_at", "parent_job_id", "mode", "model", "repeat",
     )}
     if "parent_planned" in manifest:
         check(manifest, "manifest.json", parent_planned=int, parent_job_id=str)

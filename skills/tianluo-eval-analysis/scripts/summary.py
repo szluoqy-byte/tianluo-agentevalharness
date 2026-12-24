@@ -2,7 +2,8 @@
 
 from collections import Counter, defaultdict
 from fractions import Fraction
-from statistics import fmean
+from math import comb
+from statistics import fmean, pstdev
 
 from protocol import DURATIONS
 
@@ -57,7 +58,17 @@ def metric_mean(total, count):
         return None
 
 
-def judge_stats(scored):
+def deviation(values):
+    """Describe observed dispersion only when at least two values are available."""
+    if len(values) < 2:
+        return None
+    try:
+        return pstdev(values)
+    except OverflowError:
+        return None
+
+
+def judge_stats(scored, *, per_task=False):
     values, tasks = defaultdict(list), defaultdict(set)
     for row in scored:
         for name, value in row.get("judge_metrics", {}).items():
@@ -65,7 +76,7 @@ def judge_stats(scored):
             tasks[name].add(row["task_id"])
     return {
         name: {
-            "task_count": len(tasks[name]),
+            **({"stddev": deviation(samples)} if per_task else {"task_count": len(tasks[name])}),
             "count": len(samples),
             "mean": metric_mean(sum(map(Fraction, samples)), len(samples)),
             "min": min(samples),
@@ -73,6 +84,84 @@ def judge_stats(scored):
         }
         for name, samples in sorted(values.items())
     }
+
+
+def pass_rates(repeat, successes):
+    """HumanEval pass@k and tau-bench pass^k, averaged over fully scored tasks."""
+    frequencies = Counter(successes)
+    size = sum(frequencies.values())
+    rates = []
+    for k in range(1, repeat + 1):
+        # Each task has the same number of k-subsets. Count them without enumerating them.
+        total = size * comb(repeat, k)
+        none = sum(weight * comb(repeat - c, k) for c, weight in frequencies.items())
+        all_k = sum(weight * comb(c, k) for c, weight in frequencies.items())
+        rates.append({"k": k, "pass_at_k": ratio(total - none, total), "pass_hat_k": ratio(all_k, total)})
+    return rates
+
+
+def stability(job, scored):
+    repeat = job["repeat"]
+    grouped = defaultdict(list)
+    for row in scored:
+        grouped[row["task_id"]].append(row)
+    tasks = {}
+    counts = Counter()
+    successes = []
+    for name in sorted(job["tasks"]):
+        rows = grouped[name]
+        rewards = [r["reward"] for r in rows]
+        passed = sum(r["verdict"] == "pass" for r in rows)
+        if len(rows) < repeat:
+            state = "incomplete"
+        else:
+            state = "all_pass" if passed == repeat else "all_fail" if not passed else "mixed"
+            successes.append(passed)
+        counts[state] += 1
+        tasks[name] = {
+            "status": state,
+            "valid": len(rows),
+            "passed": passed,
+            "pass_rate": ratio(passed, len(rows)),
+            "average_reward": fmean(rewards) if rewards else None,
+            "reward_stddev": deviation(rewards),
+            "judge_metrics": judge_stats(rows, per_task=True),
+        }
+    complete = len(successes)
+    return {
+        "task_count": len(tasks),
+        "complete": complete,
+        "incomplete": counts["incomplete"],
+        "all_pass": counts["all_pass"],
+        "all_fail": counts["all_fail"],
+        "mixed": counts["mixed"],
+        "all_pass_rate": ratio(counts["all_pass"], complete),
+        "all_fail_rate": ratio(counts["all_fail"], complete),
+        "mixed_rate": ratio(counts["mixed"], complete),
+        "by_k": pass_rates(repeat, successes),
+        "tasks": tasks,
+    }
+
+
+def paired_stability(old, new, pairs):
+    """Use the same complete, version-matched tasks on both sides of every k."""
+    repeat = old["repeat"]
+    matched = Counter(p["task_id"] for p in pairs if p["excluded_reason"] is None)
+    common = [name for name, count in matched.items() if count == repeat]
+
+    def rates(job):
+        tasks = job["stability"]["tasks"]
+        return pass_rates(repeat, (tasks[name]["passed"] for name in common))
+
+    changes = []
+    for a, b in zip(rates(old), rates(new), strict=True):
+        row = {"k": a["k"]}
+        for key in ("pass_at_k", "pass_hat_k"):
+            row[f"baseline_{key}"] = a[key]
+            row[f"candidate_{key}"] = b[key]
+            row[f"{key}_delta"] = delta(a[key], b[key])
+        changes.append(row)
+    return {"task_count": len(common), "by_k": changes}
 
 
 def paired_judge_stats(samples):
@@ -136,6 +225,8 @@ def summarize(job):
         token_usage={key: stats(values) for key, values in sorted(usage.items())},
         actual_models={role: list(dict.fromkeys(names)) for role, names in models.items() if names},
     )
+    if job["repeat"] > 1:
+        result["stability"] = stability(job, scored)
     if job["mode"] == "rejudge":
         evidence = Counter(r["evidence_status"] for r in rows)
         result["rejudge"] = {
@@ -254,6 +345,8 @@ def compare(old, new):
         },
         "pairs": pairs,
     }
+    if old["repeat"] == new["repeat"] and old["repeat"] > 1:
+        result["paired"]["stability"] = paired_stability(old, new, pairs)
     if scoped:
         result["scope_note"] = "重评选取的试次范围不同，省略总体差值。"
     if (forward or reverse) and rejected["eval_changed"]:

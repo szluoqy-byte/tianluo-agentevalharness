@@ -3,12 +3,14 @@
 import html
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
 CSS = Path(__file__).resolve().parents[1] / "assets" / "report.css"
 ROLES = {"target": "Target", "user": "模拟用户", "judge": "Judge"}
 GRADING = {"script": "脚本", "judge": "Judge Agent"}
+STABILITY = {"all_pass": "始终通过", "all_fail": "始终失败", "mixed": "判定波动", "incomplete": "样本不完整"}
 RATES = {
     "overall_pass_rate": "总体通过率",
     "valid_pass_rate": "有效通过率",
@@ -60,7 +62,18 @@ def evidence_link(root, path, output):
     return ("证据索引", quote(rel, safe="/"))
 
 
+@dataclass(frozen=True)
+class Probability:
+    value: float | None
+
+
 def cell(value, web):
+    if isinstance(value, Probability):
+        label = pct(value.value)
+        if not web or value.value is None:
+            return label
+        return (f'<span class="probability"><span aria-hidden="true">'
+                f'<i style="width:{value.value * 100:.3f}%"></i></span>{label}</span>')
     if isinstance(value, dict):
         # Keep all of a trial's metrics in one column, even with disjoint metric sets.
         entries = [cell(f"{name}={v}", web) for name, v in sorted(value.items())]
@@ -128,6 +141,41 @@ def counts(items):
     return "　·　".join(f"{key} {n}" for key, n in items.items())
 
 
+def describe_stability(doc, job):
+    s, repeat = job["stability"], job["repeat"]
+    doc.block("重复评测稳定性", "h3")
+    doc.block(
+        f"每个用例计划执行 {repeat} 次。完整用例 {s['complete']}/{s['task_count']}，"
+        f"样本不完整 {s['incomplete']} 个。各个 k 均按完整用例等权统计。"
+    )
+    doc.block("　·　".join(
+        f"{STABILITY[key]} {s[key]}（{pct(s[key + '_rate'])}）" for key in ("all_pass", "mixed", "all_fail")
+    ))
+    doc.table(
+        ["尝试次数 k", "pass@k · 至少一次通过", "pass^k · 每次都通过"],
+        [[row["k"], Probability(row["pass_at_k"]), Probability(row["pass_hat_k"])] for row in s["by_k"]],
+    )
+    doc.block("各用例的通过率、分数和指标只用有效试次。标准差按总体计算，少于两个样本显示 N/A。")
+    doc.table(
+        ["任务", "有效次数", "通过次数", "通过率", "平均分", "分数标准差", "判定稳定性"],
+        [
+            [name, f"{case['valid']}/{repeat}", case["passed"], pct(case["pass_rate"]),
+             fmt(case["average_reward"]), fmt(case["reward_stddev"]), STABILITY[case["status"]]]
+            for name, case in s["tasks"].items()
+        ],
+    )
+    if job["judge_metrics"]:
+        doc.block("各用例的自定义指标波动", "h3")
+        doc.table(
+            ["任务", "指标", "样本数", "均值", "最小值", "最大值", "标准差"],
+            [
+                [name, key, stats["count"], metric_value(stats["mean"]), metric_value(stats["min"]),
+                 metric_value(stats["max"]), metric_value(stats["stddev"])]
+                for name, case in s["tasks"].items() for key, stats in case["judge_metrics"].items()
+            ],
+        )
+
+
 def describe_job(doc, job, root, output, label):
     doc.block(f"{label}{job['job_id']} · {job['state']}", "h2")
     if job["partial"]:
@@ -174,8 +222,11 @@ def describe_job(doc, job, root, output, label):
                 for name, s in metrics.items()
             ],
         )
-        doc.block("试次明细", "h3")
         headings.append("自定义指标")
+    if "stability" in job:
+        describe_stability(doc, job)
+    if metrics or "stability" in job:
+        doc.block("试次明细", "h3")
     rows = []
     for trial in job["trials"]:
         terminal = trial["phase"] == "TERMINAL"
@@ -236,6 +287,22 @@ def describe_comparison(doc, data):
     doc.block(counts({k.replace("_to_", "→").upper(): n for k, n in pair["transitions"].items()}))
     if pair["exclusions"]:
         doc.block("排除项 · " + counts({EXCLUSIONS[k]: n for k, n in pair["exclusions"].items()}))
+    if "stability" in pair:
+        s = pair["stability"]
+        doc.block("重复评测稳定性对比", "h3")
+        doc.block(f"仅比较全部 {a['repeat']} 次试次均严格配对的用例，共 {s['task_count']} 个。")
+        doc.table(
+            ["k", "基线 pass@k", "对照 pass@k", "pass@k 变化", "基线 pass^k", "对照 pass^k", "pass^k 变化"],
+            [
+                [r["k"], pct(r["baseline_pass_at_k"]), pct(r["candidate_pass_at_k"]),
+                 fmt(r["pass_at_k_delta"], percent=True, diff=True),
+                 pct(r["baseline_pass_hat_k"]), pct(r["candidate_pass_hat_k"]),
+                 fmt(r["pass_hat_k_delta"], percent=True, diff=True)]
+                for r in s["by_k"]
+            ],
+        )
+    elif a["repeat"] != b["repeat"]:
+        doc.block("两侧计划重复次数不同，省略稳定性差值。")
     if pair["judge_metrics"]:
         doc.block("Judge 自定义指标对比", "h3")
         doc.block("在严格配对范围内，每项均值和变化只使用双方都有值的试次。仅一侧有值的试次单独计数。")
@@ -247,6 +314,7 @@ def describe_comparison(doc, data):
                 for name, s in pair["judge_metrics"].items()
             ],
         )
+    if pair["judge_metrics"] or "stability" in pair:
         doc.block("配对明细", "h3")
     doc.table(
         ["任务", "次数", "基线", "对照", "分差", "是否纳入"],

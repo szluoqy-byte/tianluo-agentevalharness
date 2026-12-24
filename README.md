@@ -33,9 +33,12 @@
 |---|---|
 | 看摘要 | 用 tianluo-eval-analysis 统计这个 Job，分开给我总体通过率、有效通过率和异常。 |
 | 看自定义指标 | 汇总短信的 time_accuracy 和 char_count，列出各自的样本数和均值，找出时间写反的用例。 |
+| 看稳定性 | 这批任务每条执行了 4 次。比较 pass@4 和 pass^4，列出有时通过、有时失败的用例。 |
 | 查失败 | 只分析任务 owner-001 第 2 次失败的原因，给出证据。 |
 | 比较版本 | 对比这两个 Job，区分可比任务的退步和超时，保存完整报告。 |
 | 重评 | 用 tianluo-eval-run 按更新后的 demo-eval，只重评评分规则有变化的任务。对比原 Job，告诉我哪些判定变了。 |
+
+运行时使用 `--repeat 4`，Analysis 会自动给出 k 从 1 到 4 的 `pass@k`（至少一次通过）和 `pass^k`（每次都通过）。仅纳入全部试次均有有效判定的用例。见[重复评测稳定性](skills/tianluo-eval-analysis/references/result-protocol.md#重复评测稳定性)。
 
 重评沿用原证据和重复次数，按本次生效的评分入口逐条选择评分方式。选中任务全为脚本评分时无需模型宿主。默认全量重评，只评变化项时按评分资产筛选，无变化不创建 Job。[统计口径](skills/tianluo-eval-analysis/references/result-protocol.md) · [运行手册](skills/tianluo-eval-run/references/usage.md)
 

@@ -480,7 +480,9 @@ class Runtime(unittest.TestCase):
         self.use_judge()
         parent = self.start("--repeat", "3")
         (parent / "trials/total-001/trial-001/target/response.json").unlink()
-        self.analyze(parent)
+        self.assertEqual(self.analyze(parent)["stability"]["by_k"][-1], {
+            "k": 3, "pass_at_k": 1, "pass_hat_k": 1,
+        })
         (summary_path,) = parent.glob("reports/*/summary.json")
         before = summary_path.read_bytes()
         (self.asset / "instruction.md").write_text("新题不能覆盖原指令", encoding="utf-8")
@@ -492,6 +494,11 @@ class Runtime(unittest.TestCase):
         self.assertEqual(opened, ["judge"] * 2)
         summary = self.analyze(job)
         self.assertEqual(summary["rejudge"]["coverage"], 2 / 3)
+        self.assertEqual(summary["stability"]["incomplete"], 1)
+        self.assertIsNone(summary["stability"]["mixed_rate"])
+        self.assertEqual(summary["stability"]["by_k"][-1], {
+            "k": 3, "pass_at_k": None, "pass_hat_k": None,
+        })
         self.assertEqual(summary["actual_models"], {"judge": ["fixture/observed"]})
         self.assertIsNone(result(job)["reward"])
         self.assertEqual(summary_path.read_bytes(), before)

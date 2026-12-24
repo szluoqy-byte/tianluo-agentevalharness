@@ -26,6 +26,8 @@ def overview(data):
         ][:3]
     else:
         data.pop("tasks")
+        if "stability" in data:
+            data["stability"].pop("tasks")
         rows = data.pop("trials")
         examples = {}
         for row in rows:

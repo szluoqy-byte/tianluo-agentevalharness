@@ -171,12 +171,96 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(single["durations"]["target_duration_sec"]["count"], 0)
         self.assertNotIn("trials", single)
         self.assertNotIn("tasks", single)
+        self.assertNotIn("stability", single)
+        self.assertNotIn("stability", comparison["paired"])
         self.assertNotIn("pairs", comparison)
         self.assertEqual(comparison["examples"][0]["transition"], "pass_to_fail")
         self.assertEqual(comparison["candidate"]["examples"]["FAIL"]["task_id"], "ticket")
         full = self.invoke(old, new, details=True)
         self.assertFalse((old / "reports").exists())
-        self.assertEqual(full, self.invoke(old, new)[0])
+        report, files = self.invoke(old, new)
+        self.assertEqual(full, report)
+        self.assertNotIn("重复评测稳定性", files["html"].read_text(encoding="utf-8"))
+
+    def test_repeat_stability_uses_all_subsets_and_verdict_not_reward(self):
+        job = self.make_job("mixed", ["fail", "fail", "pass", "pass"])
+        for i in (1, 2, 3, 4):
+            metrics = {1: {"长度": 60, "x": 0}, 3: {"长度": 66}}.get(i, {})
+            update(folder(job, repeat=i) / "result.json", reward=1 if i <= 2 else 0, judge_metrics=metrics)
+        data, files = self.invoke(job)
+        self.assertEqual(data, self.invoke(job, details=True))
+        stats = data["stability"]
+        summary = self.invoke(job, stdout=True)["stability"]
+        self.assertEqual(summary, {k: v for k, v in stats.items() if k != "tasks"})
+        self.assertEqual(stats["by_k"], [
+            {"k": 1, "pass_at_k": 0.5, "pass_hat_k": 0.5},
+            {"k": 2, "pass_at_k": 5 / 6, "pass_hat_k": 1 / 6},
+            {"k": 3, "pass_at_k": 1, "pass_hat_k": 0},
+            {"k": 4, "pass_at_k": 1, "pass_hat_k": 0},
+        ])
+        self.assertEqual(stats["mixed_rate"], 1)
+        case = stats["tasks"]["ticket"]
+        self.assertEqual(case["status"], "mixed")
+        self.assertEqual((case["valid"], case["passed"], case["pass_rate"]), (4, 2, 0.5))
+        self.assertEqual((case["average_reward"], case["reward_stddev"]), (0.5, 0.5))
+        self.assertEqual(case["judge_metrics"]["长度"], {
+            "count": 2, "mean": 63, "min": 60, "max": 66, "stddev": 3,
+        })
+        self.assertIsNone(case["judge_metrics"]["x"]["stddev"])
+        for kind in ("markdown", "html"):
+            text = files[kind].read_text(encoding="utf-8")
+            for term in ("pass@k", "pass^k", "83.3%", "16.7%", "判定波动", "各用例的自定义指标波动"):
+                self.assertIn(term, text)
+
+    def test_stability_keeps_a_constant_cohort_and_exposes_incomplete_tasks(self):
+        job = self.make_job("partial", ["pass", "pass"], tasks=("a", "b", "c", "d"))
+        for i in (1, 2):
+            update(folder(job, "b", i) / "result.json", verdict="fail")
+        update(folder(job, "c", 2) / "result.json", phase="CLEANING")
+        shutil.rmtree(folder(job, "d"))
+        update(folder(job, "d", 2) / "result.json", outcome="TIMEOUT", verdict=None, reward=None)
+        update(job / "status.json", state="RUNNING", terminal=6)
+        data, _ = self.invoke(job)
+        self.assertEqual(data["valid_pass_rate"], 3 / 5)
+        s = data["stability"]
+        self.assertEqual((s["task_count"], s["complete"], s["incomplete"]), (4, 2, 2))
+        self.assertEqual((s["all_pass_rate"], s["all_fail_rate"], s["mixed_rate"]), (0.5, 0.5, 0))
+        for row in s["by_k"]:
+            self.assertEqual((row["pass_at_k"], row["pass_hat_k"]), (0.5, 0.5))
+        self.assertEqual(s["tasks"]["c"]["status"], "incomplete")
+        self.assertEqual(s["tasks"]["c"]["pass_rate"], 1)
+        self.assertIsNone(s["tasks"]["c"]["reward_stddev"])
+        self.assertIsNone(s["tasks"]["d"]["pass_rate"])
+        self.assertIsNone(s["tasks"]["d"]["average_reward"])
+
+    def test_comparison_stability_requires_every_repeat_to_be_strictly_paired(self):
+        tasks = ("a", "b", "changed", "missing")
+        old = self.make_job("old", ["pass"] * 4, tasks=tasks)
+        new = self.make_job("new", ["fail", "pass", "fail", "pass"], tasks=tasks)
+        for i in range(1, 5):
+            update(folder(old, "b", i) / "result.json", verdict="fail")
+        plan = read(new / "manifest.json")["tasks"]
+        plan[2]["eval_hash"] = "other"
+        update(new / "manifest.json", tasks=plan)
+        update(folder(new, "missing", 4) / "result.json", outcome="CANCELLED", reward=None, verdict=None)
+        data, files = self.invoke(old, new)
+        self.assertEqual(data["paired"]["count"], 11)
+        s = data["paired"]["stability"]
+        self.assertEqual(s["task_count"], 2)
+        self.assertEqual(s["by_k"][0]["pass_at_k_delta"], 0)
+        self.assertEqual(s["by_k"][-1], {
+            "k": 4, "baseline_pass_at_k": 0.5, "candidate_pass_at_k": 1, "pass_at_k_delta": 0.5,
+            "baseline_pass_hat_k": 0.5, "candidate_pass_hat_k": 0, "pass_hat_k_delta": -0.5,
+        })
+        self.assertEqual(self.invoke(old, new, stdout=True)["paired"]["stability"], s)
+        for kind in ("markdown", "html"):
+            text = files[kind].read_text(encoding="utf-8")
+            for term in ("重复评测稳定性对比", "+50.0 个百分点", "-50.0 个百分点"):
+                self.assertIn(term, text)
+        short = self.make_job("short", ["pass"] * 2, tasks=tasks)
+        comparison, files = self.invoke(old, short)
+        self.assertNotIn("stability", comparison["paired"])
+        self.assertIn("重复次数不同", files["markdown"].read_text(encoding="utf-8"))
 
     def test_single_job_and_reanalysis(self):
         job = self.make_job("初始任务", ["pass", "fail", "TIMEOUT", "CANCELLED", "PREPARE_ERROR"])
