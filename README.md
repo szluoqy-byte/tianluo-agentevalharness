@@ -58,7 +58,7 @@ demo-eval/tasks/
 
 评分目录默认为 `tests/`。可在 `task.toml` 用 `judge_dir` 指向共享评分目录。两个入口并存时 `judge.py` 优先，Review 提示闲置的 Judge Skill。缺少两个入口时任务无效。
 
-需要多轮问答时添加 `user.md`。默认最多补答 5 次，合并回答计一次。默认只答所问，可更正问错的值。主动纠错需在 `user.md` 单独写 `@correct 触发条件和允许公开的答复`，每行限一次。共享规则、批量生成和环境脚本见[资产协议](skills/tianluo-eval-design/references/asset-protocol.md)。
+需要多轮问答时添加 `user.md`。模拟用户直接回复正文，支持多行，合并回答计一次，默认最多补答 5 次。无需再答时单独返回 `@stop`。默认只答所问，可更正问错的值。主动纠错需在 `user.md` 单独写 `@correct 触发条件和允许公开的答复`，每行限一次。见[模拟用户答复规则](skills/tianluo-eval-run/references/usage.md#模拟用户如何答复)。共享规则、批量生成和环境脚本见[资产协议](skills/tianluo-eval-design/references/asset-protocol.md)。
 
 | 样例 | 判定重点 |
 |---|---|

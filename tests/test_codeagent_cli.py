@@ -46,7 +46,7 @@ if target:
     text = "谁负责？" if first else "小王"
 elif user:
     assert prompt.startswith("TL_USER") and args[args.index("--tools")+1] == ""
-    text = "reply 小王" if first else "stop"
+    text = "小王" if first else "@stop"
 else:
     name = "tl-judge-" + sid.replace("-", "")
     assert skills == [name] and name in prompt and "grade-owner" not in prompt

@@ -407,6 +407,9 @@ class Runtime(unittest.TestCase):
             self.assertEqual(conversation["messages"][2]["text"], "小王")
             first = (trial / "user/session/turn-001/prompt.txt").read_text(encoding="utf-8")
             self.assertEqual(len(json.loads(first.splitlines()[-1])["messages"]), 2)
+            self.assertIn("@stop", first)
+            self.assertNotIn("reply ", first)
+            self.assertNotIn("@correct", first)
             later = (trial / "user/session/turn-002/prompt.txt").read_text(encoding="utf-8")
             self.assertEqual(json.loads(later.splitlines()[-1]), {"messages": [
                 {"role": "target", "text": conversation["messages"][3]["text"]}]})
@@ -432,9 +435,12 @@ class Runtime(unittest.TestCase):
             trial = job / "trials/total-001/trial-001"
             self.assertEqual(result(job)["outcome"], expected)
             self.assertEqual(read(trial / "checkpoint.json")["remaining_corrections"], [])
+            first = (trial / "user/session/turn-001/prompt.txt").read_text(encoding="utf-8")
+            self.assertIn("@correct", first)
             convo = read(trial / "target/conversation.json")
             self.assertEqual(convo["reply_count"], 1)
             self.assertEqual(convo["messages"][2]["text"], "小王")
+            self.assertNotIn("@correct", str(convo))
             self.assertNotIn("更正为", str(convo))
 
     def test_judge_reply_requires_evidence_and_verified_skill(self):

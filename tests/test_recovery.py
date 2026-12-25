@@ -64,17 +64,17 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
     async def test_correction_cannot_be_spent_again_after_resume(self):
         self.task.user = "@correct 负责人报错时，更正为小王。"
         self.task.max_user_replies = 5
-        self.trial.ask = AsyncMock(side_effect=["负责人是小李", "correct 1 小王", RecoveryRequired()])
+        self.trial.ask = AsyncMock(side_effect=["负责人是小李", "@correct 1 小王", RecoveryRequired()])
         with self.assertRaises(RecoveryRequired):
             await dialogue.converse(self.trial)
         resumed = self.open_trial()
-        resumed.ask = AsyncMock(side_effect=["负责人是小李", "correct 1 小王"])
+        resumed.ask = AsyncMock(side_effect=["负责人是小李", "@correct 1 小王"])
         with self.assertRaisesRegex(ValueError, "授权"):
             await dialogue.converse(resumed)
         self.assertEqual(resumed.ask.await_args_list[0].args, ("target", "小王"))
         self.assertNotIn("更正为", resumed.ask.await_args_list[1].args[1])
 
-    async def test_resume_private_format_followup_without_replaying_either_role(self):
+    async def test_resume_multiline_user_response_without_replaying_either_role(self):
         self.task.user = "只回答追问。"
         self.task.max_user_replies = 1
         prompts = []
@@ -85,20 +85,26 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
             prompts.append((meta["role"], meta["id"], text))
 
         self.cli.submit.side_effect = submit
+        answer = "负责人是小王。\n优先级 P2。"
         self.cli.wait.side_effect = [
-            Event("turn_end", "谁负责？"), Event("turn_end", "未确认的文字"), RecoveryRequired(),
-            Event("turn_end", "reply 小王"), Event("turn_end", "已登记。"),
+            Event("turn_end", "谁负责，优先级呢？"), RecoveryRequired(),
+            Event("turn_end", answer), Event("turn_end", "已登记。"),
         ]
         with self.assertRaises(RecoveryRequired):
             await dialogue.converse(self.trial)
         resumed = self.open_trial()
         self.assertEqual(await dialogue.converse(resumed), "reply_limit")
-        self.assertEqual([role for role, *_ in prompts], ["target", "user", "user", "target"])
-        self.assertEqual(prompts[0][1], prompts[3][1])
-        self.assertEqual(prompts[1][1], prompts[2][1])
-        self.assertEqual(prompts[3][2], "小王")
-        self.assertNotIn("未确认", str(resumed.state["messages"]))
-        self.assertNotIn("user_reformat", resumed.state)
+        self.assertEqual([role for role, *_ in prompts], ["target", "user", "target"])
+        self.assertEqual(prompts[0][1], prompts[2][1])
+        self.assertEqual(prompts[2][2], answer)
+        self.assertEqual(resumed.state["messages"][2]["text"], answer)
+
+    async def test_resume_never_resubmits_an_old_format_check(self):
+        self.trial.state["sessions"]["user"] = {"position": "2:followup", "count": 2}
+        self.trial.checkpoint()
+        with self.assertRaisesRegex(RecoveryRequired, "禁止重发"):
+            await self.open_trial().ask("user", "TL_USER")
+        self.cli.submit.assert_not_called()
 
     async def test_shared_workspace_serializes_queued_judges_after_resume(self):
         config = {"runtime_type": "shared", "target_concurrency": 2, "judge_concurrency": 3}

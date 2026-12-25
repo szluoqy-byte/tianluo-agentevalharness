@@ -69,8 +69,8 @@ def _response(messages):
     if prompt.startswith("TL_USER"):
         request = json.loads(prompt.splitlines()[-1])
         if request["messages"][-1]["text"] == "请提供负责人和优先级。":
-            return "reply 小王，P2。"
-        return "stop"
+            return "小王，P2。"
+        return "@stop"
     if prompt.startswith("TL_JUDGE"):
         name = requested_judge_skill(prompt)
         if not tools:

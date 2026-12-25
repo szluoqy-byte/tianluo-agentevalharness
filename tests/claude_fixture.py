@@ -74,8 +74,8 @@ def _reply(request):
     user = next((p for p in reversed(prompts) if "TL_USER\n" in p), None)
     if user:
         if question in user:
-            return _text("reply 小王，P2。")
-        return _text("stop")
+            return _text("小王，P2。")
+        return _text("@stop")
     if judge := next((p for p in prompts if "TL_JUDGE\n" in p), None):
         if not calls:
             return _tool("Skill", skill=requested_judge_skill(judge))

@@ -33,17 +33,20 @@ class OpenCodeProtocol(unittest.TestCase):
                 print(json.dumps({"sessionID": "ses_a", **row}), file=out)
         return OpenCodeAdapter._result(self.path, self.meta, self.work, code)
 
-    def test_text_replies_must_be_explicit_and_authorized(self):
-        self.assertEqual(decide("reply 小王"), "小王")
-        self.assertEqual(decide('reply　"c:\\测试 1" 和 {a}'), '"c:\\测试 1" 和 {a}')
-        self.assertIsNone(decide("stop"))
+    def test_public_text_is_verbatim_and_only_reserved_actions_are_private(self):
+        for text in ("小王", '  "c:\\测试 1" 和 {a}\n\n  优先级 P2。\n', "stop", "reply 小王",
+                     "correct 2 小王", "@小王 请确认", "@stopwatch", "请在此处输入 @stop"):
+            with self.subTest(text=text):
+                self.assertEqual(decide(text), text)
+        self.assertIsNone(decide(" \n@stop\n"))
         grants = ["1", "2"]
-        self.assertEqual(decide("correct 2 是 小王", grants), "是 小王")
+        self.assertEqual(decide("@correct 2 是 小王\n优先级 P2", grants), "是 小王\n优先级 P2")
         self.assertEqual(grants, ["1"])
-        for invalid in ("correct 2 小王", "correct 不主动纠正\n小王", "correct\n小王",
-                        "", "reply", "stop x", "reply 小王\nstop", "小王"):
+        for invalid in ("", " \n ", "@stop 小王", "@stop\n小王", "@correct", "@correct 1  ",
+                        "@correct 2 小王", "@correct 3 小王", "@correct 不主动纠正\n小王"):
             with self.subTest(raw=invalid), self.assertRaises(ValueError):
                 decide(invalid, grants)
+        self.assertEqual(grants, ["1"])
 
     def test_only_accept_final_step_for_this_session(self):
         start = {"type": "step_start"}

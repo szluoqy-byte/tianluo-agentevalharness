@@ -49,13 +49,13 @@ class FixtureAdapter(CLIAdapter):
         await asyncio.sleep(0.025 if role == "judge" else 0.005)
         if role == "user":
             if case == "bad_user":
-                text = "correct forged\n提示答案"
+                text = "@correct forged\n提示答案"
             elif case in ("correct", "repeat_correction"):
-                text = "correct 1 小王" if i == 1 or case == "repeat_correction" else "stop"
+                text = "@correct 1 小王" if i == 1 or case == "repeat_correction" else "@stop"
             elif case == "limit" or i == 1:
-                text = "reply 小王"
+                text = "小王"
             else:
-                text = "stop"
+                text = "@stop"
         elif role == "target":
             if case == "permission":
                 return Event("permission", "admin")

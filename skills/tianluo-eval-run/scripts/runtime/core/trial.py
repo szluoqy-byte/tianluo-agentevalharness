@@ -81,8 +81,8 @@ class Trial:
             self.checkpoint()
         return self.state["pending_judge_id"]
 
-    async def ask(self, role, text, *, followup=False):
-        """Persist each submission before sending, including a private format follow-up."""
+    async def ask(self, role, text):
+        """Persist each submission before sending and resume only the same turn."""
         self.check_cancel()
         sessions = self.state["sessions"]
         work = self.cwd(role)
@@ -94,8 +94,9 @@ class Trial:
             }
         meta = sessions[role]
         position = len(self.state.get("messages", []))
-        if followup:
-            position = f"{position}:followup"
+        # An older private format confirmation is already in flight. Never resubmit it.
+        if "position" in meta and type(meta["position"]) is not int:
+            raise RecoveryRequired(f"{role} 原会话轮次格式不匹配，禁止重发")
         if meta.get("position") != position:
             meta.update(position=position, count=meta["count"] + 1)
             if role == "target":

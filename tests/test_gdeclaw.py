@@ -96,7 +96,7 @@ class Console(BaseHTTPRequestHandler):
                     turns = read(Path(context["conversation_path"]))["messages"]
                     assert [m["role"] for m in turns] == ["user", "target", "user", "target"]
                     assert "负责人" in turns[1]["text"] and "优先级" in turns[1]["text"]
-                    assert turns[2]["text"] == ANSWER
+                    assert turns[2]["text"] == server.expected_answer
                 else:
                     assert read(Path(context["response_path"]))["text"] == "小王"
                 history.extend([
@@ -105,7 +105,7 @@ class Console(BaseHTTPRequestHandler):
                 ])
                 text = json.dumps({"verdict": "pass", "reward": 1, "reason": "已核实负责人"}, ensure_ascii=False)
             elif sid.startswith("tianluo-user-"):
-                text = next(server.answers) if server.answers else ("reply 小王" if not history else "stop")
+                text = next(server.answers) if server.answers else ("小王" if not history else "@stop")
             elif server.ticket:
                 if not history:
                     server.directory = Path(blocks[1]["text"].split("工作目录 ")[1].split("，")[0])
@@ -122,7 +122,7 @@ class Console(BaseHTTPRequestHandler):
                         else:
                             status = "running"
                 else:
-                    assert prompt == ANSWER
+                    assert prompt == server.expected_answer
                     write(server.directory / "ticket.json", TICKET)
                     text = "已登记登录页白屏，交给小王，优先级 P2。"
             else:
@@ -219,13 +219,14 @@ class GDEClaw(unittest.TestCase):
         job = self.run_job("start", "--tasks", ROOT / "examples/owner")
         self.assertEqual(read(job / "status.json")["result_counts"], {"EXECUTION_ERROR": 1})
 
-    def ticket(self, *answers, popup=None):
+    def ticket(self, *answers, popup=None, expected=ANSWER):
         self.server.ticket, self.server.popup, self.server.answers = True, popup, iter(answers)
+        self.server.expected_answer = expected
         job = self.run_job("start", "--tasks", ROOT / "examples/ticket", "--target-timeout", "5")
         return job / "trials/ticket-001/trial-001"
 
     def test_ticket_text_questions_keep_exact_request_and_original_target(self):
-        trial = self.ticket("reply\n" + ANSWER, "stop")
+        trial = self.ticket(ANSWER, "@stop")
         self.assertEqual(read(trial / "result.json")["verdict"], "pass")
         (target, blocks), (user, _), (again, answer), (later, _), (judge, _) = self.server.inputs
         self.assertEqual((again, later), (target, user))
@@ -236,23 +237,27 @@ class GDEClaw(unittest.TestCase):
         self.assertEqual(answer, [{"type": "text", "text": ANSWER}])
         self.assertEqual(read(trial / "target/conversation.json")["reply_count"], 1)
 
-    def test_unmarked_answer_gets_one_private_format_check(self):
-        trial = self.ticket(ANSWER, "reply " + ANSWER, "stop")
+    def test_multiline_answer_is_forwarded_once_without_a_format_round_trip(self):
+        answer = "负责人是小王。\n\n优先级 P2。"
+        trial = self.ticket(answer, "@stop", expected=answer)
         self.assertEqual(read(trial / "result.json")["verdict"], "pass")
-        requests = self.server.inputs
-        self.assertEqual(requests[1][0], requests[2][0])
-        self.assertNotIn("user_definition", str(requests[2]))
-        self.assertEqual(requests[3], (requests[0][0], [{"type": "text", "text": ANSWER}]))
-        self.assertEqual(read(trial / "result.json")["reply_count"], 1)
+        (target, _), (user, _), sent, (later, blocks), _ = self.server.inputs
+        self.assertEqual(sent, (target, [{"type": "text", "text": answer}]))
+        self.assertEqual(user, later)
+        self.assertNotIn("user_definition", str(blocks))
+        convo = read(trial / "target/conversation.json")
+        self.assertEqual(convo["reply_count"], 1)
+        self.assertEqual(convo["messages"][2]["text"], answer)
+        self.assertNotIn("@stop", str(convo))
 
-    def test_unconfirmed_text_never_reaches_target(self):
-        trial = self.ticket(ANSWER, ANSWER)
+    def test_malformed_stop_never_reaches_target(self):
+        trial = self.ticket("@stop " + ANSWER)
         self.assertEqual(read(trial / "result.json")["outcome"], "EXECUTION_ERROR")
-        self.assertEqual(len(self.server.inputs), 3)
+        self.assertEqual(len(self.server.inputs), 2)
         self.assertNotIn(ANSWER, str(read(trial / "target/conversation.json")))
 
     def test_pending_popup_continues_only_after_verified_interrupt(self):
-        trial = self.ticket("reply " + ANSWER, "stop", popup="live")
+        trial = self.ticket(ANSWER, "@stop", popup="live")
         self.assertEqual(read(trial / "result.json")["verdict"], "pass")
         target, user, resumed, _, _ = self.server.inputs
         self.assertEqual(self.server.stopped, [target[0]])
@@ -280,7 +285,7 @@ class GDEClaw(unittest.TestCase):
         self.assertEqual(len(self.server.tasks), 1)
 
     def test_stopped_simulator_cannot_turn_an_interruption_into_a_score(self):
-        trial = self.ticket("stop", popup="live")
+        trial = self.ticket("@stop", popup="live")
         result = read(trial / "result.json")
         self.assertEqual(result["outcome"], "EXECUTION_ERROR")
         self.assertIsNone(result["verdict"])
@@ -394,7 +399,7 @@ class GDEClaw(unittest.TestCase):
         agent.submit(meta, folder, "TL_USER")
         later = bind(self.work, {"runtime_type": agent.type, "instance_id": agent.instance_id})
         event = asyncio.run(later.wait(meta, folder, lambda: None))
-        self.assertEqual(event.text, "reply 小王")
+        self.assertEqual(event.text, "小王")
         self.server.chats[meta["native_id"]].append(plugin("plugin_call", name="Write"))
         self.assertEqual(asyncio.run(later.wait(meta, folder, lambda: None)).kind, "error")
         self.assertEqual(len(self.server.tasks), 1)
